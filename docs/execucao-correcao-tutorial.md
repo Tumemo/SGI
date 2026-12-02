@@ -44,6 +44,7 @@ Comando: `powershell -ExecutionPolicy Bypass -File tools/test-docker.ps1 -Databa
 - `npm run check`: aprovado, 48 arquivos JavaScript válidos (antes do último ajuste geométrico).
 - `npm run build`: aprovado, 108 assets (antes do último ajuste geométrico).
 - `git diff --check`: sem erros no momento da revisão.
-- Não foi executado Playwright focal nem o gate completo depois da implementação. O último baseline completo terminou com falhas e a inspeção visual não chegou a executar. Portanto, as etapas ainda não estão VALIDADO; por instrução posterior do usuário, o commit/push será feito sem nova bateria de testes.
+- Não foi executado Playwright focal nem o gate completo depois da implementação. O último baseline completo terminou com falhas e a inspeção visual não chegou a executar. Portanto, as etapas ainda não estão VALIDADO; por instrução posterior do usuário, o commit/push foi feito sem nova bateria de testes.
+- Publicação: commit `9932382` (`fix: corrigir alvos e bloqueio do tutorial`) enviado para `origin/corrigindo-erros`.
 
 Próxima ação técnica: executar o teste Playwright do tour e, quando autorizado, o gate completo com visual; inspecionar e completar as condições de perfil/DOM do inventário.
