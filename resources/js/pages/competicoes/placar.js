@@ -96,9 +96,18 @@ window.SGIPage.mount("competicoes/placar", function (pageConfig, pageScope) {
         var status = document.getElementById('mc-sync-status');
         if (!status) return;
         var proximo = String(mensagem || '');
-        if (status.textContent === proximo) return;
+        var alterado = status.textContent !== proximo;
         status.textContent = proximo;
         status.hidden = !proximo;
+        var raizTour = document.querySelector('.sgi-placar');
+        if (raizTour) raizTour.dataset.sgiTourSyncPending = proximo ? 'true' : 'false';
+        if (alterado) notificarEstadoTour();
+    }
+
+    function notificarEstadoTour() {
+        if (document.dispatchEvent && typeof window.CustomEvent === 'function') {
+            document.dispatchEvent(new window.CustomEvent('sgi:tour-state-change'));
+        }
     }
 
     function resolverTipoCompeticao(jogo) {
@@ -1115,6 +1124,15 @@ window.SGIPage.mount("competicoes/placar", function (pageConfig, pageScope) {
         ].filter(Boolean).join('  ·  ');
 
         var st = estadoJogo.status_jogo;
+        var raizTour = document.querySelector('.sgi-placar');
+        if (raizTour) {
+            raizTour.dataset.sgiTourStatus = String(st || '');
+            var precisaChecarFila = Number(window.SGI_SESSION_NIVEL) === 2
+                && window.SGIOffline
+                && typeof window.SGIOffline.getPendingList === 'function';
+            raizTour.dataset.sgiTourReady = precisaChecarFila ? 'false' : 'true';
+        }
+        notificarEstadoTour();
         if (statusEl) {
             var badgeClass = 'text-bg-warning';
             var badgeLabel = 'Agendado';
@@ -2129,6 +2147,11 @@ window.SGIPage.mount("competicoes/placar", function (pageConfig, pageScope) {
                 var fila = filaDaPartida(items);
                 var ids = fila.map(function (item) { return String(item.id); }).sort();
                 atualizarStatusResultadoPendente(snapshot || window.SGIOffline.getState(), fila);
+                var raizTour = document.querySelector('.sgi-placar');
+                if (raizTour && raizTour.dataset.sgiTourReady !== 'true') {
+                    raizTour.dataset.sgiTourReady = 'true';
+                    notificarEstadoTour();
+                }
                 var resultadoIds = fila.filter(function (item) {
                     var url;
                     try { url = new URL(item.url, window.location.href); }

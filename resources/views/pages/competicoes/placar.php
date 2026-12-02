@@ -10,7 +10,7 @@ include SGI_ROOT . '/resources/views/components/admin-header.php';
 $paginaAtiva = 'dashboard';
 ?>
 
-<main class="main-desktop-layout sgi-placar">
+<main class="main-desktop-layout sgi-placar" data-sgi-tour-ready="false" data-sgi-tour-sync-pending="false">
     <div class="container-xxl py-4 px-3 px-md-4">
 
         <?php

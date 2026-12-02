@@ -110,3 +110,38 @@ test('mesário recebe aviso amigável ao tentar atualizar com atalho do teclado'
     assert.equal(notices[0][2].delay, 5000);
     assert.match(notices[0][0], /não atualize esta página/i);
 });
+
+test('a página anuncia prontidão do tour depois de resolver sua inicialização assíncrona', async () => {
+    const domReady = [];
+    const announced = [];
+    let resolveInitialization;
+    const initialization = new Promise(resolve => { resolveInitialization = resolve; });
+    class CustomEvent { constructor(type) { this.type = type; } }
+    const document = {
+        readyState: 'loading',
+        addEventListener: (type, callback) => { if (type === 'DOMContentLoaded') domReady.push(callback); },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        dispatchEvent: event => announced.push(event.type),
+    };
+    const window = {
+        CustomEvent,
+        addEventListener: () => {},
+        getComputedStyle: () => ({ display: 'none', visibility: 'hidden' }),
+    };
+    vm.runInNewContext(source, { window, document, Promise });
+    window.SGIPage.mount('async-page', (_, scope) => {
+        window.SGIPage.ready(() => initialization);
+        return { scope };
+    });
+
+    domReady.forEach(callback => callback());
+    await Promise.resolve();
+    assert.equal(announced.includes('sgi:page-ready'), false);
+
+    resolveInitialization();
+    await initialization;
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(announced.filter(event => event === 'sgi:page-ready').length, 1);
+});

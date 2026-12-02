@@ -535,7 +535,7 @@ window.SGIPage.mount("resultados/ranking", function (pageConfig, pageScope) {
             pageScope.listen(btn, 'click', () => window.print());
         });
         vincularEventos();
-        init();
+        return init();
     });
 
 return {init, bloquearAcessoRanking, carregarDados, renderizarFiltros, filtrarCategoria, renderizarRanking, exibirMensagem, esc, jsEsc, fmtData, fmtDataHora, badgeColocacao, secaoAbertura, renderHistorico, abrirHistorico};

@@ -332,7 +332,7 @@ window.SGIPage.ready( redirecionarParaInterclasseAtivo);
 window.SGIPage.ready(() => {
     registrarTentativasEdicoes();
     registrarEventosNavegacao();
-    listarInterclasses();
+    return listarInterclasses();
 });
 }
 
