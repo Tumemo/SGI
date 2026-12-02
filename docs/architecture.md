@@ -147,6 +147,18 @@ publicação exige cobertura das modalidades e equipes, intervalos válidos e
 ausência de conflitos no mesmo recurso ou percurso da equipe. A árvore publicada
 é a única origem dos jogos planejados e preserva a identidade dos nós.
 
+Com as migrações aplicadas, a criação da edição persiste também o planejamento
+das dez modalidades automáticas na mesma transação: uma equipe por turma para
+Futsal (5–10 inscritos), Queimada (10–20) e Vôlei (6–12), e duas entradas por
+turma para cada corrida (formato individual, exatamente um atleta). Os campos
+`max_equipes` e `max_inscrito_modalidade` acompanham, respectivamente, a
+quantidade por turma e o máximo por equipe/entrada. A criação preserva as 35
+equipes padrão; a preparação as incorpora e completa as 14 entradas individuais
+faltantes, totalizando 49 nas sete turmas padrão. A configuração inicial não
+reescreve edições existentes. A compatibilidade com o baseline sem as tabelas
+de planejamento é mantida; esse baseline precisa receber as migrações antes
+de usar o cronograma.
+
 Durante a inscrição, o servidor compara compromissos confirmados e
 condicionais de todas as modalidades escolhidas. Sobreposição recusa o lote na
 transação; categorias diferentes não formam disputas, mas continuam

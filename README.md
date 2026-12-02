@@ -15,6 +15,10 @@ O SGI é um monólito modular em **PHP 8.2+ e MySQL/MariaDB**, com HTML, CSS e J
 | 2 | Mesário | Operar partidas da edição ativa, inclusive offline após o preparo. |
 | 3 | Aluno | Aceitar termos, consultar jogos e se inscrever em até três modalidades. |
 
+## Tutorial guiado
+
+Na primeira visita a cada tela funcional, o SGI mostra um tutorial curto sobre as seções e ações disponíveis. Use **Próximo** e **Anterior** para navegar, **Pular tutorial** ou `Escape` para fechar, e **Ver tutorial** para abrir novamente. A preferência fica no `localStorage`, separada por usuário e página no navegador; limpar os dados do site reinicia essa preferência. O tutorial não executa ações da tela.
+
 ## Instalação local, passo a passo
 
 Os exemplos abaixo usam **Windows e PowerShell**, executados na pasta do projeto. Nos comandos comuns (`php`, `composer` e `npm`), o fluxo também serve para Linux/macOS; as diferenças de configuração do ambiente estão indicadas.
@@ -158,11 +162,23 @@ O diretório público do servidor deve ser sempre **`public/`**. Não abra os ar
 
 ### 6. Preparar dados para explorar o sistema
 
-Uma instalação nova não contém o evento de demonstração da suíte de testes. Pelo painel administrativo:
+Uma instalação nova não contém o evento de demonstração da suíte de testes.
+
+Ao criar uma edição com as migrações aplicadas, suas modalidades automáticas já
+recebem planejamento por turma: Futsal (1 equipe, 5–10 inscritos), Queimada
+(1 equipe, 10–20) e Vôlei (1 equipe, 6–12). Cada corrida, feminina ou masculina,
+recebe 2 entradas individuais, com exatamente 1 atleta por entrada, em cada
+categoria. Esses valores podem ser ajustados antes de preparar as equipes.
+A criação mantém as 35 equipes padrão; **Preparar equipes** reaproveita essas
+equipes e completa as entradas individuais, totalizando 49 equipes/entradas nas
+sete turmas padrão. Repetir a preparação não duplica equipes. Edições já
+existentes não são alteradas automaticamente por essa configuração inicial.
+
+Pelo painel administrativo:
 
 1. Crie uma edição do Interclasses e deixe a edição desejada ativa.
 2. Confira as categorias, turmas, modalidades e equipes geradas e ajuste os cadastros.
-3. Nas edições novas, informe em cada modalidade a quantidade de equipes/entradas por turma e os limites do elenco; prepare as equipes vazias antes de cadastrar os alunos.
+3. Revise a quantidade de equipes/entradas por turma e os limites do elenco. As modalidades automáticas das edições novas já possuem esses valores; preencha o planejamento das modalidades adicionais e das edições antigas quando estiver ausente.
 4. Na Agenda, prepare as equipes vazias, gere a grade e publique o cronograma antes das inscrições. Se precisar corrigir os horários antes de liberar a competição, encerre as inscrições, reabra a revisão e gere/publique uma nova grade; a revisão substitui os compromissos da publicação suspensa e preserva as reservas independentes. Depois da liberação, a árvore não pode ser substituída. Os alunos podem consultar os confrontos previstos e escolher as modalidades com essa informação; o servidor recusa conflitos de horário entre modalidades, inclusive nas fases condicionais.
 5. Cadastre ou importe alunos e acompanhe as inscrições nas equipes exatas da turma. Ao final da janela, encerre as inscrições, resolva os elencos incompletos e use **Liberar competição**; essa ação cria os jogos iniciais com base na árvore e nos horários publicados.
 6. Cadastre um usuário mesário. Depois da liberação, ele poderá operar as partidas disponíveis pelo placar; resultados avançam os próximos confrontos mantendo a agenda publicada.

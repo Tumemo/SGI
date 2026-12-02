@@ -86,13 +86,13 @@ final class MysqliEdicaoRepository implements EdicaoRepository
             }
             $id = (int) $this->connection->insert_id;
             $interclasse->close();
-            $this->initializePlanningIfAvailable($id);
+            $planningAvailable = $this->initializePlanningIfAvailable($id);
             $this->deactivateOtherEditions($id);
             $categoryI = $this->createCategory($id, 'Categoria I');
             $categoryII = $this->createCategory($id, 'Categoria II');
             [$mataMata, $individual] = $this->ensureModalityTypes();
             $this->createDefaultClasses($id, $categoryI, $categoryII);
-            $this->createDefaultModalities($id, $categoryI, $categoryII, $mataMata, $individual);
+            $this->createDefaultModalities($id, $categoryI, $categoryII, $mataMata, $individual, $planningAvailable);
             \App\Modules\Eventos\Infrastructure\MysqliLocalPadraoRepository::criarLocaisPadraoInterclasse($this->connection, $id);
             $teams = $this->equipesPadrao->generateForEdition($id);
             Transaction::commit($this->connection);
@@ -319,35 +319,64 @@ final class MysqliEdicaoRepository implements EdicaoRepository
         }
         $statement->close();
     }
-    private function createDefaultModalities(int $interclasseId, int $categoryI, int $categoryII, int $mataMata, int $individual): void
+    private function createDefaultModalities(int $interclasseId, int $categoryI, int $categoryII, int $mataMata, int $individual, bool $planningAvailable): void
     {
-        $definitions = [['Futsal - MA', 'MASC', 10, $mataMata], ['Queimada - MI', 'MISTO', 20, $mataMata], ['Volei - MI', 'MISTO', 12, $mataMata], ['Corrida - FE', 'FEM', 2, $individual], ['Corrida - MA', 'MASC', 2, $individual]];
-        $statement = $this->connection->prepare("INSERT INTO modalidades (nome_modalidade, genero_modalidade, max_inscrito_modalidade,\n                max_equipes, status_modalidade, tipos_modalidades_id_tipo_modalidade,\n                categorias_id_categoria, interclasses_id_interclasse)\n             VALUES (?, ?, ?, NULL, '1', ?, ?, ?)");
+        // Quantidades por turma; cada entrada individual contém apenas um atleta.
+        $definitions = [
+            ['Futsal - MA', 'MASC', 5, 10, 1, 'equipe', $mataMata],
+            ['Queimada - MI', 'MISTO', 10, 20, 1, 'equipe', $mataMata],
+            ['Volei - MI', 'MISTO', 6, 12, 1, 'equipe', $mataMata],
+            ['Corrida - FE', 'FEM', 1, 1, 2, 'individual', $individual],
+            ['Corrida - MA', 'MASC', 1, 1, 2, 'individual', $individual],
+        ];
+        $statement = $this->connection->prepare("INSERT INTO modalidades (nome_modalidade, genero_modalidade, max_inscrito_modalidade,\n                max_equipes, status_modalidade, tipos_modalidades_id_tipo_modalidade,\n                categorias_id_categoria, interclasses_id_interclasse)\n             VALUES (?, ?, ?, ?, '1', ?, ?, ?)");
         if ($statement === false) {
             throw new RuntimeException('Não foi possível criar modalidades padrão.');
         }
-        foreach ([$categoryI, $categoryII] as $categoryId) {
-            foreach ($definitions as [$name, $gender, $limit, $typeId]) {
-                $statement->bind_param('ssiiii', $name, $gender, $limit, $typeId, $categoryId, $interclasseId);
-                if (!$statement->execute()) {
-                    $statement->close();
-                    throw new RuntimeException('Não foi possível criar modalidades padrão.');
+        $planning = null;
+        try {
+            if ($planningAvailable) {
+                $planning = $this->connection->prepare('INSERT INTO modalidade_planejamentos (id_modalidade, equipes_planejadas, min_inscritos_equipe, max_inscritos_equipe, formato_participacao) VALUES (?, ?, ?, ?, ?)');
+                if ($planning === false) {
+                    throw new RuntimeException('Não foi possível planejar as modalidades padrão.');
                 }
             }
+            foreach ([$categoryI, $categoryII] as $categoryId) {
+                foreach ($definitions as [$name, $gender, $min, $max, $quantity, $format, $typeId]) {
+                    // Mantém compatibilidade com o baseline anterior às migrations de planejamento.
+                    $limit = $planningAvailable ? $max : ($format === 'individual' ? $quantity : $max);
+                    $maxTeams = $planningAvailable ? $quantity : null;
+                    $statement->bind_param('ssiiiii', $name, $gender, $limit, $maxTeams, $typeId, $categoryId, $interclasseId);
+                    if (!$statement->execute()) {
+                        throw new RuntimeException('Não foi possível criar modalidades padrão.');
+                    }
+                    $modalityId = (int) $this->connection->insert_id;
+                    if ($planning !== null) {
+                        $planning->bind_param('iiiis', $modalityId, $quantity, $min, $max, $format);
+                        if (!$planning->execute()) {
+                            throw new RuntimeException('Não foi possível planejar as modalidades padrão.');
+                        }
+                    }
+                }
+            }
+        } finally {
+            $statement->close();
+            if ($planning instanceof \mysqli_stmt) {
+                $planning->close();
+            }
         }
-        $statement->close();
     }
 
-    private function initializePlanningIfAvailable(int $editionId): void
+    private function initializePlanningIfAvailable(int $editionId): bool
     {
         $available = $this->connection->query("SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'interclasse_planejamentos'");
         if ($available === false) {
-            return;
+            return false;
         }
         $row = $available->fetch_assoc();
         $available->free();
         if ((int) ($row['total'] ?? 0) === 0) {
-            return;
+            return false;
         }
         $statement = $this->connection->prepare("INSERT INTO interclasse_planejamentos (id_interclasse, cronograma_status, inscricoes_status) VALUES (?, 'rascunho', 'fechadas')");
         if ($statement === false) {
@@ -359,5 +388,6 @@ final class MysqliEdicaoRepository implements EdicaoRepository
             throw new RuntimeException('Não foi possível inicializar o planejamento da edição.');
         }
         $statement->close();
+        return true;
     }
 }

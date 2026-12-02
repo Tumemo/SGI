@@ -18,6 +18,7 @@ require_once __DIR__ . '/Integration/ExceptionEnvelopeTest.php';
 require_once __DIR__ . '/Integration/CronometroPersistenceTest.php';
 require_once __DIR__ . '/Integration/AuthAndRbacTest.php';
 require_once __DIR__ . '/Integration/InterclasseLifecycleTest.php';
+require_once __DIR__ . '/Integration/DefaultModalitiesPlanningTest.php';
 require_once __DIR__ . '/Integration/FirstLoginPasswordChangeTest.php';
 require_once __DIR__ . '/Integration/PontuacaoReconciliationTest.php';
 require_once __DIR__ . '/Integration/ArrecadacaoConsistencyTest.php';
@@ -240,6 +241,7 @@ try {
     } else {
         echo "FullInterclasseSimulationTest será executado em sua fase isolada após os cenários gerais.\n";
     }
+    $runScenario('DefaultModalitiesPlanningTest', static fn () => \SGITests\Integration\DefaultModalitiesPlanningTest::run());
     $runScenario('CronogramaPlanejadoTest', static fn () => \SGITests\Integration\CronogramaPlanejadoTest::run());
     }
 
