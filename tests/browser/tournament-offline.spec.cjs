@@ -92,6 +92,10 @@ async function criarChaveFixture(request) {
         throw new Error('O fixture precisa de uma modalidade mata-mata com quatro equipes.');
     }
 
+    await jsonOrThrow(await request.put('api/v1/modalidades', {
+        data: { id_modalidade: Number(modalidade.id_modalidade), max_equipes: 2, equipes_planejadas: 2 }
+    }), 'aumenta para duas equipes por turma no fixture isolado');
+
     const equipesBase = equipes.slice();
     while (equipes.length < 8) {
         const origem = equipesBase[(equipes.length - equipesBase.length) % equipesBase.length];
