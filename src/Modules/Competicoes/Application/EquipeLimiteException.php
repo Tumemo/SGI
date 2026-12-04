@@ -8,4 +8,8 @@ use RuntimeException;
 
 final class EquipeLimiteException extends RuntimeException
 {
+    public function __construct(string $message, public readonly ?int $vagasDisponiveis = null)
+    {
+        parent::__construct($message);
+    }
 }

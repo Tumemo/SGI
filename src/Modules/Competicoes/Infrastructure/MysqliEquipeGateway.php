@@ -86,6 +86,22 @@ final class MysqliEquipeGateway
             return ["success" => false, "message" => "Erro ao obter resultados."];
         }
         $equipes = $res->fetch_all(MYSQLI_ASSOC);
+        $planningAvailable = (int) $this->connection->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'modalidade_planejamentos'")->fetch_row()[0] > 0;
+        if ($planningAvailable) {
+            foreach ($equipes as &$team) {
+                $planned = $this->connection->prepare('SELECT max_inscritos_equipe, equipes_planejadas FROM modalidade_planejamentos WHERE id_modalidade = ?');
+                $modalityId = (int) $team['modalidades_id_modalidade'];
+                $planned->bind_param('i', $modalityId);
+                $planned->execute();
+                $config = $planned->get_result()->fetch_assoc();
+                $planned->close();
+                if ($config !== null) {
+                    $team['limite_maximo'] = (int) $config['max_inscritos_equipe'];
+                    $team['equipes_planejadas'] = (int) $config['equipes_planejadas'];
+                }
+            }
+            unset($team);
+        }
         // RF05/RF03: expõe total de inscritos, limite da modalidade e a flag excedeu_limite.
         foreach ($equipes as &$equipe) {
             $total = (int) ($equipe['total_alunos'] ?? 0);

@@ -55,7 +55,13 @@ final class EquipeController
             }
         } catch (EquipeNaoEncontradaException) {
             return Response::json(['success' => false, 'message' => 'Equipe não encontrada.'], 404);
-        } catch (EquipeLimiteException|\InvalidArgumentException $exception) {
+        } catch (EquipeLimiteException $exception) {
+            return Response::json([
+                'success' => false,
+                'message' => $exception->getMessage(),
+                'vagas_disponiveis' => $exception->vagasDisponiveis,
+            ], 400);
+        } catch (\InvalidArgumentException $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 400);
         } catch (\Throwable $exception) {
             error_log('Falha ao processar equipe: ' . $exception->getMessage());
@@ -74,8 +80,8 @@ final class EquipeController
                 if (!array_key_exists('id_equipe', $data) || !isset($data['usuarios']) || !is_array($data['usuarios'])) {
                     return Response::json(['success' => false, 'message' => 'ID da equipe e lista de IDs de usuários são obrigatórios.'], 400);
                 }
-                $this->service->adicionarUsuarios((int) $data['id_equipe'], $data['usuarios']);
-                return Response::json(['success' => true, 'message' => 'Usuários vinculados à equipe com sucesso!']);
+                $result = $this->service->adicionarUsuarios((int) $data['id_equipe'], $data['usuarios'], ($data['distribuir_excedentes'] ?? false) === true);
+                return Response::json(['success' => true, 'message' => 'Usuários vinculados à equipe com sucesso!', ...$result]);
             case 'remover_aluno':
                 $this->service->removerUsuario((int) ($data['id_equipe'] ?? 0), (int) ($data['id_usuario'] ?? 0));
                 return Response::json(['success' => true, 'message' => 'Estudante removido da equipe com sucesso!']);

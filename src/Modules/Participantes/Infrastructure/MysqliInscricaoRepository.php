@@ -230,6 +230,13 @@ final class MysqliInscricaoRepository implements InscricaoRepository
                 if ($teamId <= 0) {
                     throw new InscricaoRecusadaException("Erro ao localizar ou criar a equipe padrão para a modalidade {$modalityId}.");
                 }
+                $teamLimit = $plannedConfig !== null ? (int) $plannedConfig['max_inscritos_equipe'] : $maxStudents;
+                if ($teamLimit > 0) {
+                    $occupied = $this->one("SELECT COUNT(DISTINCT eu.usuarios_id_usuario) AS total FROM equipes_has_usuarios eu INNER JOIN usuarios u ON u.id_usuario = eu.usuarios_id_usuario WHERE eu.equipes_id_equipe = ? AND u.status_usuario = '1'", 'i', [$teamId]);
+                    if ((int) ($occupied['total'] ?? 0) >= $teamLimit) {
+                        throw new InscricaoRecusadaException("A equipe {$teamId} está lotada.");
+                    }
+                }
                 $check = $this->one('SELECT 1 FROM equipes_has_usuarios WHERE equipes_id_equipe = ? AND usuarios_id_usuario = ? LIMIT 1', 'ii', [$teamId, $userId]);
                 if ($check !== null) {
                     $existingModalities[$modalityId] = true;

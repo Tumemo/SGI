@@ -41,7 +41,7 @@ final class EquipeService
     /**
      * @param array<int, mixed> $userIds
      */
-    public function adicionarUsuarios(int $teamId, array $userIds): void
+    public function adicionarUsuarios(int $teamId, array $userIds, bool $distribute = false): array
     {
         if ($teamId <= 0) {
             throw new InvalidArgumentException('ID da equipe é obrigatório.');
@@ -55,7 +55,7 @@ final class EquipeService
             }
         }
 
-        $this->equipes->addUsers($teamId, array_values($normalized));
+        return $this->equipes->addUsers($teamId, array_values($normalized), $distribute);
     }
 
     public function removerUsuario(int $teamId, int $userId): void

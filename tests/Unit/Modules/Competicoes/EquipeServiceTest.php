@@ -42,6 +42,14 @@ final class EquipeServiceTest extends TestCase
         self::assertSame([10, 12], $repository->linkedUsers);
     }
 
+    public function testDelegatesAutomaticRosterDistribution(): void
+    {
+        $repository = new InMemoryEquipeRepository();
+        (new EquipeService($repository))->adicionarUsuarios(5, [10, 12], true);
+
+        self::assertTrue($repository->distributionRequested);
+    }
+
     public function testUnknownTeamCannotBeUpdatedOrDeleted(): void
     {
         $service = new EquipeService(new InMemoryEquipeRepository());
@@ -57,6 +65,7 @@ final class InMemoryEquipeRepository implements EquipeRepository
 
     /** @var list<int> */
     public array $linkedUsers = [];
+    public bool $distributionRequested = false;
 
     public function create(array $data): array
     {
@@ -65,9 +74,11 @@ final class InMemoryEquipeRepository implements EquipeRepository
         return ['id_equipe' => $id, 'nome_equipe' => $data['nome_equipe']];
     }
 
-    public function addUsers(int $teamId, array $userIds): void
+    public function addUsers(int $teamId, array $userIds, bool $distribute = false): array
     {
         $this->linkedUsers = $userIds;
+        $this->distributionRequested = $distribute;
+        return ['distribuicao' => [], 'vagas_disponiveis' => 0];
     }
 
     public function removeUser(int $teamId, int $userId): void
