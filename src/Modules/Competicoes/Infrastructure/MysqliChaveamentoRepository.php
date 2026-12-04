@@ -39,12 +39,15 @@ final class MysqliChaveamentoRepository
     }
     public static function buscarJogoPorTag(\mysqli $conn, int $idModalidade, string $tag): ?array
     {
-        $st = $conn->prepare('SELECT id_jogo, nome_jogo, status_jogo FROM jogos WHERE modalidades_id_modalidade = ? AND nome_jogo = ? LIMIT 1');
+        $st = $conn->prepare('SELECT id_jogo, nome_jogo, status_jogo FROM jogos WHERE modalidades_id_modalidade = ? AND nome_jogo = ? LIMIT 2');
         $st->bind_param('is', $idModalidade, $tag);
         $st->execute();
-        $row = $st->get_result()->fetch_assoc();
+        $rows = $st->get_result()->fetch_all(MYSQLI_ASSOC);
         $st->close();
-        return $row ?: \null;
+        if (count($rows) > 1) {
+            throw new \InvalidArgumentException('Há mais de um jogo com a tag informada. Revise o vínculo antes de sincronizar.');
+        }
+        return $rows[0] ?? \null;
     }
     /**
      * Filhos diretos do jogo-pai (largura_pai, slot_pai) na camada inferior (largura = 2 * pai).

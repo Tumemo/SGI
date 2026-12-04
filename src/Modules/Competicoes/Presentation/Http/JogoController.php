@@ -94,7 +94,18 @@ final class JogoController
                 if ((int) ($_SESSION['nivel'] ?? -1) === 2 && $this->isScheduleMutation($data)) {
                     return Response::json(['success' => false, 'message' => 'Mesários não podem alterar a programação dos jogos.'], 403);
                 }
-                return Response::json(['success' => true, 'offline' => true, 'message' => 'Jogo temporário offline registrado.']);
+                try {
+                    $context = $data['_contexto_offline'] ?? [];
+                    if (!is_array($context)) {
+                        throw new \InvalidArgumentException('Contexto do jogo temporário inválido.');
+                    }
+                    $id = $this->queries->resolveTemporary($context) ?? 0;
+                    if ($id === 0) {
+                        return Response::json(['success' => false, 'message' => 'O jogo temporário aguarda materialização. A operação foi preservada.'], 409);
+                    }
+                } catch (\InvalidArgumentException $exception) {
+                    return Response::json(['success' => false, 'message' => $exception->getMessage()], 422);
+                }
             }
             if ($id <= 0) {
                 return Response::json(['success' => false, 'message' => 'O ID do jogo é obrigatório.'], 400);
@@ -119,6 +130,7 @@ final class JogoController
                         return Response::json(array_merge([
                             'success' => true,
                             'message' => 'Jogo atualizado com sucesso!',
+                            'id_jogo' => $id,
                         ], $this->cronometro->response($result)));
                     });
                 }

@@ -204,3 +204,90 @@ test('busca por ID, abre a segunda ocorrência e edita a mesma ocorrência offli
         expect(filtrosStatus.inativa).toHaveLength(1);
     });
 });
+
+test('recupera em outro dispositivo após perda da resposta persistida e repete sem duplicação', async ({ browser, request }) => {
+    const fixture = await criarFixture(request);
+    const sourceContext = await browser.newContext();
+    const targetContext = await browser.newContext();
+    const base = process.env.SGI_BASE_URL || 'http://localhost/SGI/';
+    async function authenticate(context) {
+        await context.addInitScript(() => {
+            new MutationObserver(() => {
+                const root = document.querySelector('dialog.sgi-tour-root[open]');
+                const button = root && (root.querySelector('.sgi-tour-cancel:not([hidden])') || root.querySelector('.sgi-tour-finish'));
+                if (button) button.click();
+            }).observe(document, { childList: true, subtree: true });
+        });
+        const page = await context.newPage();
+        await page.goto(new URL('login', base).href);
+        await page.locator('#form_desktop .ipt-matricula').fill('mesario');
+        await page.locator('#form_desktop .ipt-senha').fill('123');
+        await page.locator('#form_desktop button[type="submit"]').click();
+        await page.waitForURL(/\/painel\?id=\d+/);
+        await page.waitForFunction(() => !!window.SGIOffline);
+        return page;
+    }
+    try {
+        const source = await authenticate(sourceContext);
+        await source.locator('#sgi-importar-dependencias').click();
+        await expect(source.locator('#sgi-offline-ok')).toContainText('Pronto para uso offline', { timeout: 60000 });
+        await jsonOrThrow(await request.put(new URL('api/v1/jogos', base).href, { data: { id_jogo: fixture.idJogo, status_jogo: 'Iniciado', duracao_jogo: 1200, tempo_restante_jogo: 1200 } }), 'início do jogo recuperado');
+        await sourceContext.setOffline(true);
+        const parts = await jsonOrThrow(await request.get(new URL('api/v1/partidas?id_jogo=' + fixture.idJogo, base).href), 'partidas da recuperação');
+        const part = parts[0];
+        fixture.point = { jogos_id_jogo: fixture.idJogo, id_partida: part.id_partida, equipes_id_equipe: part.equipes_id_equipe, usuarios_id_usuario: fixture.idAtleta, chave_jogada: 'recovery-e2e-' + Date.now() };
+        const original = await source.evaluate(async data => {
+            const response = await fetch('/api/v1/ocorrencias', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ titulo_ocorrencia: 'Amarelo', descricao_ocorrencia: 'recuperação entre dispositivos', data_ocorrencia: data.dataOcorrencia, usuarios_id_usuario: data.idAtleta, id_jogo: data.idJogo, id_turma: data.idTurma, penalidade: 2 })
+            });
+            const local = await response.json();
+            await fetch('/api/v1/ocorrencias', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_ocorrencia: 'temp_' + local.mutation_id, descricao_ocorrencia: 'recuperação editada entre dispositivos' }) });
+            const pointResponse = await fetch('/api/v1/pontos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data.point) });
+            const point = await pointResponse.json();
+            await fetch('/api/v1/pontos', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_ponto: 'temp_' + point.mutation_id }) });
+            return SGIOffline.getPendingList();
+        }, fixture);
+        await sourceContext.setOffline(false);
+        let lost = false;
+        await source.route('**/api/v1/ocorrencias', async route => {
+            if (!lost && route.request().method() === 'POST') {
+                lost = true;
+                const response = await route.fetch();
+                expect(response.ok()).toBe(true);
+                await route.abort('connectionfailed');
+            } else await route.continue();
+        });
+        await source.evaluate(() => SGIOffline.reconnect());
+        await source.evaluate(() => SGIOffline.syncNow());
+        expect(lost).toBe(true);
+        const exported = await source.evaluate(() => SGIOffline.exportPending());
+        const target = await authenticate(targetContext);
+        await expect(target.locator('#sgi-importar-pendencias')).toBeVisible();
+        await target.evaluate(async () => {
+            const db = await new Promise((resolve, reject) => { const request = indexedDB.open('sgi_offline'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+            await new Promise((resolve, reject) => { const tx = db.transaction('mutation_queue', 'readwrite'); const store = tx.objectStore('mutation_queue'); const add = store.add({ id: 1000, session: 'other' }); add.onsuccess = () => store.delete(1000); tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+            db.close();
+        });
+        const result = await target.evaluate(async payload => {
+            const preview = await SGIOffline.previewPending(JSON.stringify(payload));
+            await SGIOffline.importPending(JSON.stringify(payload));
+            const before = await SGIOffline.getPendingList();
+            const synced = await SGIOffline.syncNow();
+            return { preview, before, synced };
+        }, exported);
+        expect(result.before[0].id).toBeGreaterThan(original[0].id);
+        expect(result.synced.pending).toBe(0);
+        const read = async () => jsonOrThrow(await request.get(new URL('api/v1/ocorrencias?id_jogo=' + fixture.idJogo, base).href), 'ocorrências persistidas');
+        const rows = (await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'));
+        expect(rows).toHaveLength(1);
+        expect(Number(rows[0].penalidade)).toBe(2);
+        const points = await jsonOrThrow(await request.get(new URL('api/v1/pontos?id_jogo=' + fixture.idJogo, base).href), 'pontos recuperados');
+        const recoveredPoints = points.pontos.filter(point => point.chave_jogada === fixture.point.chave_jogada);
+        expect(recoveredPoints).toHaveLength(1);
+        expect(recoveredPoints[0].status_artilheiro).toBe('anulado');
+        expect(Number(recoveredPoints[0].conta_no_placar)).toBe(0);
+        await target.evaluate(async payload => { await SGIOffline.importPending(JSON.stringify(payload)); await SGIOffline.syncNow(); }, exported);
+        expect((await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'))).toEqual(rows);
+    } finally { await sourceContext.close(); await targetContext.close(); }
+});

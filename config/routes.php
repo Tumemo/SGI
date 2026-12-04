@@ -266,6 +266,12 @@ $router->add(['GET', 'POST', 'PUT'], '/api/v1/usuarios', $withDatabase(
         )),
     ),
 ));
+$router->post('/api/v1/sincronizacao/recibo', $withDatabase(
+    static fn (mysqli $conn) => new \App\Modules\Sincronizacao\Presentation\Http\RecoveryController(
+        new \App\Modules\Sincronizacao\Infrastructure\MysqliMutationStore($conn),
+        new \App\Modules\Acesso\Presentation\Http\CompetitionAccess(new \App\Modules\Acesso\Infrastructure\MysqliInterclasseRepository($conn)),
+    ),
+));
 $router->post('/api/v1/sincronizacao/chaveamento', $withDatabase(
     static fn (mysqli $conn) => new \App\Modules\Sincronizacao\Presentation\Http\ChaveamentoSyncController(
         new \App\Modules\Sincronizacao\Infrastructure\MysqliChaveamentoSyncGateway($conn),

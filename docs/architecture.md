@@ -220,3 +220,38 @@ recusa execução sem o runtime de banco em container.
 O CI executa qualidade apenas em PHP 8.4. Integração, navegador e comparação visual usam PHP 8.4 e MariaDB 10.11; o contrato visual usa as referências Linux. MySQL 8.4 e PHP 8.2 podem ser selecionados nos executores locais, mas não fazem parte da validação do CI.
 
 O procedimento reproduzível está em [testes](testing.md). Não há exceção de CSRF baseada em `SGI_APP_ENV=test`.
+
+## Recuperação de pendências offline
+
+O pacote de recuperação v2 preserva a identidade HTTP de cada operação e liga
+edições e anulações à chave estável da criação. O ID numérico de `mutation_queue`
+continua exclusivo do IndexedDB de cada navegador. O corpo efetivamente enviado
+é preservado em `dispatchBody` para repetir os mesmos bytes após uma resposta
+perdida. O arquivo contém somente cabeçalhos permitidos e contexto de recuperação.
+
+`POST /api/v1/sincronizacao/recibo` consulta uma confirmação transacional usando
+rota, identidade, operador autenticado e corpo original. A consulta exige CSRF e
+acesso à edição. Ela não executa a operação. Uma operação sem recibo segue pelo
+endpoint de negócio existente, com todas as validações. A recuperação de uma
+edição compara os campos anteriores disponíveis sob lock SQL. Ausência de estado
+anterior ou divergência permanece como conflito. Resultados encerrados somente
+retornam a confirmação anterior da mesma chave, sem nova retificação pela recuperação.
+
+A importação valida o lote antes da escrita, confere conflitos novamente dentro
+da transação IndexedDB e compartilha a reserva entre abas com o sincronizador.
+Estados de confirmação contidos no arquivo não substituem o recibo do servidor.
+Dependências circulares, ausentes e arquivos v1 que perderam a identidade do pai
+permanecem exportáveis para revisão. A ordenação considera criações e fases do
+mata-mata. Recusas locais permitem processar ramos independentes. Falhas de rede,
+sessão ou reserva interrompem o envio.
+
+Rascunhos pendentes de jogos, partidas, pontos e ocorrências acompanham o pacote.
+O original importado fica preservado no cache de recuperação na mesma transação
+da fila. A restauração adiciona somente referências locais ausentes. Colisões
+exigem revisão e mantêm o backup. Operações importadas não aplicam uma projeção
+pelo ID numérico do dispositivo de origem sobre dados do destino. Após confirmar
+os envios, prepare novamente os dados do mesário para carregar a visão do servidor.
+
+A reversão deve preservar os bancos IndexedDB e os recibos SQL. Este protocolo não
+altera a versão dos bancos locais nem exige migração SQL. Um bundle anterior não
+entende arquivos v2, portanto mantenha o leitor v2 disponível durante a reversão.

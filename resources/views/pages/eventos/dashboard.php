@@ -49,6 +49,8 @@ $isMesario = $nivelUsuario === 2;
             <button id="sgi-importar-dependencias" type="button" class="btn btn-primary">
                 <i class="bi bi-download me-1" aria-hidden="true"></i>Importar dados para uso offline
             </button>
+            <button id="sgi-importar-pendencias" type="button" class="btn btn-outline-primary">Importar pendências de sincronização</button>
+            <button id="sgi-exportar-pendencias" type="button" class="btn btn-outline-secondary">Exportar recuperação</button>
             <span class="small text-body-secondary">Inicie a preparação quando estiver conectado ao servidor.</span>
         </div>
         <?php endif; ?>

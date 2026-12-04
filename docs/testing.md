@@ -195,3 +195,15 @@ projeto serial `simulation`. A spec autentica os 224 alunos sintéticos e confer
 suas inscrições; partidas e provas são exercitadas por HTTP nessa simulação. Os
 testes genéricos de placar/offline no projeto `database` usam fixtures próprias
 e não contam como S08 integrado da mesma edição.
+
+### Regressões da recuperação de pendências
+
+`offline-queue-regression.spec.cjs` cobre transferência para IndexedDB independente
+com IDs diferentes, rejeição transacional de lote inválido, divergência de conteúdo
+sob a mesma chave, ciclos, dependências ausentes, v1 sem pai recuperável e respostas
+provisórias que devem permanecer na fila. Esses cenários usam HTTP controlado e
+IndexedDB real. O cenário adicional em `occurrence-offline-edit.spec.cjs` usa dois
+contextos Chromium autenticados, persistência HTTP real, perda induzida da resposta
+após a gravação e reimportação do arquivo. A integração de placar confere o endpoint
+de recibos, autenticação, CSRF e isolamento por operador. `AtomicMutationTest`
+confere o recibo persistido sem executar novamente a operação.

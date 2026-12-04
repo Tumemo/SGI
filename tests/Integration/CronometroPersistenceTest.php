@@ -46,6 +46,30 @@ final class CronometroPersistenceTest
             && $pausedState['data_inicio_real'] === null,
         );
 
+        $connection = TestDatabase::connect($name);
+        $tag = 'MM:128:31:N';
+        $stmt = $connection->prepare('UPDATE jogos SET nome_jogo = ? WHERE id_jogo = ?');
+        $stmt->bind_param('si', $tag, $timerId);
+        $stmt->execute();
+        $stmt->close();
+        $connection->close();
+        $temporaryBody = [
+            'id_jogo' => -991,
+            '_contexto_offline' => ['nome_jogo' => $tag, 'modalidades_id_modalidade' => $modalityId],
+            'status_jogo' => 'Pausado',
+            'tempo_restante_jogo' => 1100,
+        ];
+        $temporaryMutation = ['X-SGI-Mutation-Id' => 'temporary-clock-' . bin2hex(random_bytes(8))];
+        $temporaryResponse = $mesario->putJson('api/v1/jogos', $temporaryBody, $temporaryMutation);
+        Assertions::assert('Cronômetro temporário persiste no confronto definitivo antes da confirmação',
+            ($temporaryResponse['json']['success'] ?? false) === true
+            && ($temporaryResponse['json']['id_jogo'] ?? 0) === $timerId
+            && (int) self::readState($timerId)['tempo_restante_jogo'] === 1100,
+        );
+        Assertions::assert('Replay do cronômetro temporário devolve o mesmo recibo',
+            $mesario->putJson('api/v1/jogos', $temporaryBody, $temporaryMutation)['json'] === $temporaryResponse['json'],
+        );
+
         self::setState($timerId, $modalityId, 'Pausado', 1200, 0, 1200, null);
         $snapshot = $mesario->putJson('api/v1/jogos', [
             'id_jogo' => $timerId,

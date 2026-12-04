@@ -379,3 +379,19 @@ Depois de mudar `.env` ou `php.ini`, reinicie o servidor local. Para investigar 
 ## Licença e direitos
 
 Desenvolvido para uso educacional e institucional no **SESI**. Todos os direitos reservados.
+
+### Recuperar pendências exportadas
+
+No painel do mesário, **Importar pendências de sincronização** abre o seletor de
+arquivos mesmo com a fila vazia. Selecione o JSON exportado, confira a versão,
+as dependências e os conflitos na prévia e confirme o envio. A janela informa as
+operações confirmadas e as que exigem revisão. **Ver pendências → Exportar
+pendências** preserva o material que continua pendente para uma nova tentativa.
+
+Use o mesmo operador e endereço do servidor que originaram o arquivo. Os arquivos
+v1 continuam sendo lidos quando contêm informação suficiente. Quando o arquivo
+perdeu o vínculo com a criação, preserve o navegador original e encaminhe a chave
+da operação e o arquivo ao administrador. O sistema mantém a operação para revisão.
+Após recuperar os envios, use **Importar dados para uso offline** para atualizar as
+telas com os dados confirmados do servidor. Rascunhos com referências locais que
+já existem no destino ficam preservados no backup de recuperação para revisão.

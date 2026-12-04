@@ -119,10 +119,10 @@ function criarIndexedDbFake() {
             return {};
         },
         transaction(nome) {
-            const dados = stores.get(nome);
             const tx = { oncomplete: null, onerror: null };
             const concluir = () => setTimeout(() => tx.oncomplete && tx.oncomplete(), 0);
-            tx.objectStore = function () {
+            tx.objectStore = function (storeName) {
+                    const dados = stores.get(storeName || nome);
                     return {
                         put(valor) {
                             const request = {};
@@ -139,6 +139,7 @@ function criarIndexedDbFake() {
                             setTimeout(() => {
                                 request.result = dados.get(chave);
                                 if (request.onsuccess) request.onsuccess();
+                                concluir();
                             }, 0);
                             return request;
                         },
@@ -147,6 +148,7 @@ function criarIndexedDbFake() {
                             setTimeout(() => {
                                 request.result = [...dados.values()];
                                 if (request.onsuccess) request.onsuccess();
+                                concluir();
                             }, 0);
                             return request;
                         },
@@ -436,4 +438,23 @@ test('localGet para acao=listar_atletas preserva atletas com ocorrencias pendent
     assert.ok(idsDisponiveis.includes(53), 'aluno sem ocorrência deve continuar disponível');
     assert.ok(!idsDisponiveis.includes(52), 'aluno com cartão vermelho no mesmo jogo deve ser excluído');
     assert.ok(!idsDisponiveis.includes(54), 'aluno suspenso deve ser excluído');
+});
+
+test('repetir projeção de ponto não incrementa novamente o placar', async () => {
+    const layer = await carregarDataLayer();
+    await layer.upsert('partidas', 501, { id_partida: 501, resultado_partida: 0 });
+    const item = { id: 600, method: 'POST', url: 'https://sgi.test/api/v1/pontos', body: JSON.stringify({ id_partida: 501, jogos_id_jogo: 20, chave_jogada: 'projection-repeat-600' }) };
+    await layer.onQueued(item);
+    await layer.onQueued(item);
+    assert.equal((await layer.read('partidas'))[0].resultado_partida, 1);
+    assert.equal((await layer.read('pontos')).length, 1);
+});
+
+test('recibo de resultado restaura estado encerrado após replay de cronômetro', async () => {
+    const layer = await carregarDataLayer();
+    await layer.upsert('jogos', 7, { id_jogo: 7, status_jogo: 'Iniciado', _pendente: true });
+    await layer.onSynced({ id: 900, method: 'POST', url: 'https://sgi.test/api/v1/resultados', body: '{"id_jogo":7,"resultados":[]}' }, '{"success":true,"id_jogo":7}');
+    const game = (await layer.read('jogos'))[0];
+    assert.equal(game.status_jogo, 'Concluido');
+    assert.equal(game._pendente, false);
 });

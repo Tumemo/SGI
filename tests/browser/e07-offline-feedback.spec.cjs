@@ -105,21 +105,13 @@ async function importarPendenciaInerte(page, sufixo, needsReview = false) {
         const apiBase = String(window.SGI_API_BASE || '/api/v1/').replace(/\/?$/, '/');
         const url = new URL(`${apiBase}e07-feedback-pending`, window.location.href).href;
         const mutationId = `${sessionKey}-e07-${id}`;
-        return window.SGIOffline.importPending(JSON.stringify({
-            schemaVersion: 1,
-            items: [{
-                method: 'POST',
-                url,
-                body: JSON.stringify({ marker: id }),
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-SGI-Mutation-Id': mutationId,
-                },
-                createdAt: Date.now(),
-                tries: 0,
-                needsReview: revisar,
-            }],
-        }));
+        // Este cenário exercita os estados visuais da fila com transporte controlado.
+        // A rota inerte não faz parte do contrato permitido para arquivos importados.
+        const item = await window.SGIOffline.queueMutation('POST', url, JSON.stringify({ marker: id }), {
+            'Content-Type': 'application/json', 'X-SGI-Mutation-Id': mutationId,
+        });
+        if (revisar) { item.needsReview = true; await window.SGIOffline.updatePending(item); }
+        return item;
     }, { sufixo, needsReview });
 }
 

@@ -1230,7 +1230,7 @@
             pLimpeza = Promise.all(['jogos', 'partidas'].map(function (store) {
                 return DL.read(store).then(function (rows) {
                     return Promise.all((rows || []).filter(function (r) {
-                        return r && (r._local || Number(r.id_jogo) < 0 || String(r.id_partida || '').indexOf('mm_local_') === 0);
+                        return r && r._pendente !== true && (r._local || Number(r.id_jogo) < 0 || String(r.id_partida || '').indexOf('mm_local_') === 0);
                     }).map(function (r) {
                         var id = (store === 'partidas') ? r.id_partida : r.id_jogo;
                         return DL.removeRecord(store, id);

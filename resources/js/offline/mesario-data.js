@@ -37,6 +37,23 @@
             tx.oncomplete = resolve; tx.onerror = function () { reject(tx.error); };
         }); });
     }
+    function restoreDraft(store, id, value) {
+        return open().then(function (db) {
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction(store, 'readwrite');
+                var objectStore = tx.objectStore(store);
+                var request = objectStore.get(key(store, id));
+                var inserted = false;
+                request.onsuccess = function () {
+                    if (request.result) return;
+                    objectStore.put({ key: key(store, id), value: value, savedAt: Date.now() });
+                    inserted = true;
+                };
+                tx.oncomplete = function () { resolve(inserted); };
+                tx.onabort = tx.onerror = function () { reject(tx.error || new Error('Restauração local interrompida. O backup original foi preservado.')); };
+            });
+        });
+    }
     function get(store, id) {
         return open().then(function (db) { return new Promise(function (resolve, reject) {
             var r = db.transaction(store, 'readonly').objectStore(store).get(key(store, id));
@@ -186,6 +203,38 @@
         return merged;
     }
 
+    function projectPoint(item, data) {
+        var id = item.method === 'POST' ? 'temp_' + item.id : data.id_ponto;
+        return open().then(function (db) {
+            return new Promise(function (resolve, reject) {
+                var tx = db.transaction(['pontos', 'partidas'], 'readwrite');
+                var points = tx.objectStore('pontos');
+                var matches = tx.objectStore('partidas');
+                var request = points.get(key('pontos', id));
+                request.onsuccess = function () {
+                    var previous = request.result && request.result.value;
+                    if ((item.method === 'POST' && previous) || (item.method === 'PUT' && (!previous || Number(previous.conta_no_placar) !== 1))) return;
+                    var point = item.method === 'POST'
+                        ? Object.assign({ id_ponto: id }, data, { _pendente: true, status_artilheiro: 'ativo', conta_no_placar: 1 })
+                        : Object.assign({}, previous, { _pendente: true, status_artilheiro: 'anulado', conta_no_placar: 0 });
+                    points.put({ key: key('pontos', id), value: point, savedAt: Date.now() });
+                    var matchId = point.id_partida;
+                    if (matchId == null) return;
+                    var matchRequest = matches.get(key('partidas', matchId));
+                    matchRequest.onsuccess = function () {
+                        if (!matchRequest.result) return;
+                        var match = matchRequest.result.value;
+                        var delta = item.method === 'POST' ? 1 : -1;
+                        var updated = Object.assign({}, match, { resultado_partida: Math.max(0, (parseInt(match.resultado_partida, 10) || 0) + delta), _pendente: true });
+                        matches.put({ key: key('partidas', matchId), value: updated, savedAt: Date.now() });
+                    };
+                };
+                tx.oncomplete = resolve;
+                tx.onabort = tx.onerror = function () { reject(tx.error || new Error('Projeção do ponto interrompida. A operação continua na fila.')); };
+            });
+        });
+    }
+
     function project(item) {
         var info = urlInfo(item.url), data = bodyOf(item), file = info.file, temporary = 'temp_' + item.id;
         if (file === 'jogos' && data.id_jogo) return get('jogos', data.id_jogo).then(function (old) {
@@ -215,39 +264,7 @@
             var old = ps.filter(function (p) { return String(p.id_partida) === String(data.id_partida); })[0];
             return put('partidas', data.id_partida, Object.assign({}, old || { id_partida: data.id_partida }, data, { _pendente: true }));
         });
-        if (file === 'pontos' && item.method === 'POST') return Promise.all([
-            put('pontos', temporary, Object.assign({ id_ponto: temporary }, data, {
-                _pendente: true,
-                status_artilheiro: 'ativo',
-                conta_no_placar: 1,
-            })),
-            all('partidas').then(function (ps) {
-                var old = ps.filter(function (p) { return String(p.id_partida) === String(data.id_partida); })[0];
-                if (!old) return null;
-                return put('partidas', old.id_partida, Object.assign({}, old, {
-                    resultado_partida: Math.max(0, parseInt(old.resultado_partida, 10) || 0) + 1,
-                    _pendente: true,
-                }));
-            })
-        ]);
-        if (file === 'pontos' && item.method === 'PUT' && data.id_ponto != null) return all('pontos').then(function (pontos) {
-            var old = pontos.filter(function (p) { return String(p.id_ponto) === String(data.id_ponto); })[0];
-            if (!old) return null;
-            var tarefas = [put('pontos', data.id_ponto, Object.assign({}, old, {
-                status_artilheiro: 'anulado', conta_no_placar: 0, _pendente: true,
-            }))];
-            if (Number(old.conta_no_placar) === 1 && old.id_partida != null) {
-                tarefas.push(all('partidas').then(function (ps) {
-                    var partida = ps.filter(function (p) { return String(p.id_partida) === String(old.id_partida); })[0];
-                    if (!partida) return null;
-                    return put('partidas', partida.id_partida, Object.assign({}, partida, {
-                        resultado_partida: Math.max(0, (parseInt(partida.resultado_partida, 10) || 0) - 1),
-                        _pendente: true,
-                    }));
-                }));
-            }
-            return Promise.all(tarefas);
-        });
+        if (file === 'pontos' && (item.method === 'POST' || item.method === 'PUT')) return projectPoint(item, data);
         if (file === 'ocorrencias' && item.method === 'PUT' && data.id_ocorrencia != null) return all('ocorrencias').then(function (ocorrencias) {
             var old = ocorrencias.filter(function (ocorrencia) {
                 return String(ocorrencia.id_ocorrencia) === String(data.id_ocorrencia);
@@ -778,6 +795,16 @@
                         return Promise.all(tarefas);
                     });
             }
+            if (info.file === 'resultados' && item.method === 'POST' && Number(resposta.id_jogo) > 0) {
+                return Promise.all([get('jogos', dados.id_jogo), all('partidas')]).then(function (local) {
+                    var tasks = local[1].filter(function (partida) { return String(partida.jogos_id_jogo) === String(dados.id_jogo); }).map(function (partida) {
+                        return put('partidas', partida.id_partida, Object.assign({}, partida, { _pendente: false }));
+                    });
+                    if (local[0]) tasks.push(put('jogos', dados.id_jogo, Object.assign({}, local[0], { status_jogo: 'Concluido', _pendente: false, _remote_id: Number(resposta.id_jogo) })));
+                    tasks.push(remove('fila_sincronizacao', item.id));
+                    return Promise.all(tasks);
+                });
+            }
             if (info.file === 'jogos' && item.method === 'PUT' && dados.id_jogo != null) {
                 return get('jogos', dados.id_jogo).then(function (jogo) {
                     if (!jogo) return remove('fila_sincronizacao', item.id);
@@ -787,6 +814,15 @@
                         remove('fila_sincronizacao', item.id)
                     ]);
                 });
+            }
+            if (info.file === 'pontos' && item.method === 'PUT' && resposta.ponto) {
+                var point = resposta.ponto;
+                var pointId = resposta.id_ponto || point.id_artilheiro;
+                return Promise.all([
+                    put('pontos', pointId, Object.assign({}, point, { id_ponto: pointId, _pendente: false })),
+                    String(pointId) === String(dados.id_ponto) ? Promise.resolve() : remove('pontos', dados.id_ponto),
+                    remove('fila_sincronizacao', item.id)
+                ]);
             }
             if (info.file === 'ocorrencias' && item.method === 'PUT' && dados.id_ocorrencia != null && !item.dependsOn) {
                 return get('ocorrencias', dados.id_ocorrencia).then(function (ocorrencia) {
@@ -798,7 +834,7 @@
                 });
             }
             var store = info.file === 'artilheiros' ? 'atletas' : (info.file === 'pontos' ? 'pontos' : (info.file === 'ocorrencias' ? 'ocorrencias' : (info.file === 'ocorrencias_turmas' ? 'ocorrencias_turmas' : null)));
-            var temp = 'temp_' + item.id;
+            var temp = item.sourceTemporaryId || ('temp_' + item.id);
             if (store && item.method === 'POST' && resposta.id) {
                 return get(store, temp).then(function (row) {
                     if (!row) return remove('fila_sincronizacao', item.id);
@@ -810,11 +846,11 @@
                 });
             }
             if (info.file === 'ocorrencias' && item.method === 'PUT' && dados.id_ocorrencia != null && item.dependsOn && item.dependsOn.resolvedId != null) {
-                return get('ocorrencias', dados.id_ocorrencia).then(function (ocorrencia) {
+                return get('ocorrencias', item.dependsOn.resolvedId).then(function (ocorrencia) {
                     if (!ocorrencia) return remove('fila_sincronizacao', item.id);
                     var idReal = item.dependsOn.resolvedId;
                     return Promise.all([
-                        put('ocorrencias', idReal, Object.assign({}, ocorrencia, { id_ocorrencia: idReal, _pendente: false })),
+                        put('ocorrencias', idReal, Object.assign({}, ocorrencia, dados, { id_ocorrencia: idReal, _pendente: false })),
                         remove('ocorrencias', dados.id_ocorrencia),
                         remove('fila_sincronizacao', item.id)
                     ]);
@@ -822,6 +858,7 @@
             }
             return remove('fila_sincronizacao', item.id);
         },
+        restoreDraft: restoreDraft,
         capture: capture,
         read: function (store) { return all(store); },
         localGet: localGet,
