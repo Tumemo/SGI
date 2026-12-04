@@ -28,7 +28,7 @@ final class MysqliPartidaGateway implements ResultadoRepository
     {
         $filter = SqlFilters::aplicarFiltrosPartidas($filters);
         $sql = "SELECT p.id_partida, p.equipes_id_equipe, p.resultado_partida,
-                       j.id_jogo, j.nome_jogo, j.status_jogo, j.data_jogo,
+                       j.id_jogo, j.nome_jogo, j.status_jogo, j.vencedor_wo_equipe_id, j.data_jogo,
                        j.inicio_jogo, j.termino_jogo,
                        j.modalidades_id_modalidade, t.id_turma, t.nome_turma,
                        t.nome_fantasia_turma, m.nome_modalidade,
@@ -100,8 +100,20 @@ final class MysqliPartidaGateway implements ResultadoRepository
             throw new ModalidadeNaoEncontradaException('Modalidade não encontrada.');
         }
         $normalizedTag = trim((string) $tag);
-        if (ChaveamentoRules::parse($normalizedTag) === null || strlen($normalizedTag) > 45) {
+        $tagIdentity = ChaveamentoRules::parse($normalizedTag);
+        if ($tagIdentity === null || strlen($normalizedTag) > 45) {
             throw new \InvalidArgumentException('A tag do jogo temporário é inválida.');
+        }
+        if (!empty($tagIdentity['planejado'])) {
+            if ((int) ($tagIdentity['modalidade'] ?? 0) !== $modalityId) {
+                throw new \InvalidArgumentException('A tag planejada não pertence à modalidade informada.');
+            }
+            return [
+                'game_id' => 0,
+                'modality_id' => $modalityId,
+                'edition_id' => $edition,
+                'tag' => $normalizedTag,
+            ];
         }
         $existing = MysqliChaveamentoRepository::buscarJogoPorTag($this->connection, $modalityId, $normalizedTag);
         return [
@@ -143,11 +155,11 @@ final class MysqliPartidaGateway implements ResultadoRepository
         return $this->resolveGame($gameId, $gameTag, $modalityId, $results);
     }
 
-    /** @return array{status_jogo:string,nome_jogo:string,modalidade_id:int,interclasse_id:int,tipos_modalidades_id_tipo_modalidade:int} */
+    /** @return array{status_jogo:string,nome_jogo:string,modalidade_id:int,interclasse_id:int,vencedor_wo_equipe_id:?int,tipos_modalidades_id_tipo_modalidade:int,nome_tipo_modalidade:string,tipo_competicao:?string} */
     public function lockGame(int $gameId): array
     {
         $row = $this->one(
-            'SELECT j.status_jogo, j.nome_jogo, j.modalidades_id_modalidade AS modalidade_id,
+            'SELECT j.status_jogo, j.nome_jogo, j.vencedor_wo_equipe_id, j.modalidades_id_modalidade AS modalidade_id,
                     m.interclasses_id_interclasse AS interclasse_id,
                     m.tipos_modalidades_id_tipo_modalidade, tm.nome_tipo_modalidade
              FROM jogos j
@@ -163,6 +175,7 @@ final class MysqliPartidaGateway implements ResultadoRepository
         return [
             'status_jogo' => (string) $row['status_jogo'],
             'nome_jogo' => (string) $row['nome_jogo'],
+            'vencedor_wo_equipe_id' => $row['vencedor_wo_equipe_id'] === null ? null : (int) $row['vencedor_wo_equipe_id'],
             'modalidade_id' => (int) $row['modalidade_id'],
             'interclasse_id' => (int) $row['interclasse_id'],
             'tipos_modalidades_id_tipo_modalidade' => (int) $row['tipos_modalidades_id_tipo_modalidade'],
@@ -194,6 +207,18 @@ final class MysqliPartidaGateway implements ResultadoRepository
         }
     }
 
+    public function registrarWo(int $gameId, int $winnerId): void
+    {
+        $statement = $this->prepare('UPDATE jogos SET vencedor_wo_equipe_id = ? WHERE id_jogo = ?');
+        $statement->bind_param('ii', $winnerId, $gameId);
+        $statement->execute();
+        $statement->close();
+        $statement = $this->prepare('UPDATE partidas SET resultado_partida = 0 WHERE jogos_id_jogo = ?');
+        $statement->bind_param('i', $gameId);
+        $statement->execute();
+        $statement->close();
+    }
+
     public function concluirJogo(int $gameId): void
     {
         $statement = $this->prepare("UPDATE jogos SET status_jogo = 'Concluido' WHERE id_jogo = ?");
@@ -204,11 +229,17 @@ final class MysqliPartidaGateway implements ResultadoRepository
 
     public function avancarChaveamento(int $gameId): void
     {
+        if ((new MysqliCronogramaRepository($this->connection))->advancePlannedFromGame($gameId)) {
+            return;
+        }
         MysqliChaveamentoRepository::chaveamentoProcessarAvanco($this->connection, $gameId);
     }
 
     public function reconstruirChaveamento(int $modalityId, int $largura): void
     {
+        if ((new MysqliCronogramaRepository($this->connection))->rebuildPlannedFromRound($modalityId, $largura)) {
+            return;
+        }
         MysqliChaveamentoRepository::chaveamentoRebuildFromRound($this->connection, $modalityId, $largura);
     }
 
@@ -237,6 +268,18 @@ final class MysqliPartidaGateway implements ResultadoRepository
         }
 
         $teamIds = $this->teamIds($results);
+        $tagValue = $context['tag'];
+        if ($tagValue !== null && $tagValue !== '') {
+            $plannedGameId = (new MysqliCronogramaRepository($this->connection))->materializePlannedGameForResult(
+                $context['edition_id'],
+                $context['modality_id'],
+                $tagValue,
+                $teamIds,
+            );
+            if ($plannedGameId !== null) {
+                return $plannedGameId;
+            }
+        }
         $candidates = $this->findCandidateGames(
             $context['modality_id'],
             $context['edition_id'],
@@ -249,7 +292,6 @@ final class MysqliPartidaGateway implements ResultadoRepository
             return $candidates[0];
         }
 
-        $tagValue = $context['tag'];
         if ($tagValue === null || $tagValue === '') {
             throw new RuntimeException('Não foi possível identificar a tag do jogo temporário.');
         }

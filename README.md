@@ -15,6 +15,10 @@ O SGI é um monólito modular em **PHP 8.2+ e MySQL/MariaDB**, com HTML, CSS e J
 | 2 | Mesário | Operar partidas da edição ativa, inclusive offline após o preparo. |
 | 3 | Aluno | Aceitar termos, consultar jogos e se inscrever em até três modalidades. |
 
+## Tutorial guiado
+
+Na primeira visita a cada tela funcional, o SGI mostra um tutorial curto sobre as seções e ações disponíveis. Use **Próximo** e **Anterior** para navegar, **Pular tutorial** ou `Escape` para fechar, e **Ver tutorial** para abrir novamente. A preferência fica no `localStorage`, separada por usuário e página no navegador; limpar os dados do site reinicia essa preferência. O tutorial não executa ações da tela.
+
 ## Instalação local, passo a passo
 
 Os exemplos abaixo usam **Windows e PowerShell**, executados na pasta do projeto. Nos comandos comuns (`php`, `composer` e `npm`), o fluxo também serve para Linux/macOS; as diferenças de configuração do ambiente estão indicadas.
@@ -158,15 +162,60 @@ O diretório público do servidor deve ser sempre **`public/`**. Não abra os ar
 
 ### 6. Preparar dados para explorar o sistema
 
-Uma instalação nova não contém o evento de demonstração da suíte de testes. Pelo painel administrativo:
+Uma instalação nova não contém o evento de demonstração da suíte de testes.
+
+Ao criar uma edição com as migrações aplicadas, suas modalidades automáticas já
+recebem planejamento por turma: Futsal (1 equipe, 5–10 inscritos), Queimada
+(1 equipe, 10–20) e Vôlei (1 equipe, 6–12). Cada corrida, feminina ou masculina,
+recebe 2 entradas individuais, com exatamente 1 atleta por entrada, em cada
+categoria. Esses valores podem ser ajustados antes de preparar as equipes.
+A criação mantém as 35 equipes padrão; **Preparar equipes** reaproveita essas
+equipes e completa as entradas individuais, totalizando 49 equipes/entradas nas
+sete turmas padrão. Repetir a preparação não duplica equipes. Edições já
+existentes não são alteradas automaticamente por essa configuração inicial.
+
+Pelo painel administrativo:
 
 1. Crie uma edição do Interclasses e deixe a edição desejada ativa.
 2. Confira as categorias, turmas, modalidades e equipes geradas e ajuste os cadastros.
-3. Cadastre ou importe alunos e prepare as inscrições/equipes que participarão dos jogos.
-4. Cadastre um usuário mesário e configure os locais e jogos para experimentar o placar.
-5. Faça login com cada perfil para conferir suas telas e permissões.
+3. Revise a quantidade de equipes/entradas por turma e os limites do elenco. As modalidades automáticas das edições novas já possuem esses valores; preencha o planejamento das modalidades adicionais e das edições antigas quando estiver ausente.
+4. Na Agenda, prepare as equipes vazias, gere a grade e publique o cronograma antes das inscrições. Se precisar corrigir os horários antes de liberar a competição, encerre as inscrições, reabra a revisão e gere/publique uma nova grade; a revisão substitui os compromissos da publicação suspensa e preserva as reservas independentes. Depois da liberação, a árvore não pode ser substituída. Os alunos podem consultar os confrontos previstos e escolher as modalidades com essa informação; o servidor recusa conflitos de horário entre modalidades, inclusive nas fases condicionais.
+5. Cadastre ou importe alunos e acompanhe as inscrições nas equipes exatas da turma. Ao final da janela, encerre as inscrições, resolva os elencos incompletos e use **Liberar competição**; essa ação cria os jogos iniciais com base na árvore e nos horários publicados.
+6. Cadastre um usuário mesário. Depois da liberação, ele poderá operar as partidas disponíveis pelo placar; resultados avançam os próximos confrontos mantendo a agenda publicada.
+7. Faça login com cada perfil para conferir suas telas e permissões.
 
 Use dados fictícios nas atividades de desenvolvimento. Para cenários automatizados já preparados, siga a próxima seção; os fixtures de testes não devem ser carregados sobre sua base de trabalho.
+
+A tela Chaveamento acompanha a árvore publicada e seus resultados. Ela não gera uma chave separada: prepare, publique, abra/encerre inscrições e libere a competição pelo fluxo da Agenda.
+
+### Homologação zerada na rede local
+
+Para disponibilizar uma instalação limpa para outros dispositivos da mesma rede, use o Compose dedicado abaixo. Ele cria um MariaDB e volumes persistentes exclusivos; não usa `.env`, banco, uploads ou sessões do ambiente de desenvolvimento. Não use `down --volumes` enquanto quiser preservar os dados da homologação.
+
+Crie `.env.homologacao` na raiz (o arquivo é ignorado pelo Git) com credenciais próprias e o IPv4 da interface de rede autorizada:
+
+```dotenv
+COMPOSE_PROJECT_NAME=sgi-homologacao-limpa
+SGI_HML_BIND_ADDRESS=10.141.117.3
+SGI_HML_HOST_PORT=8100
+SGI_HML_APP_URL=http://10.141.117.3:8100/
+SGI_HML_DB_PASSWORD=troque-por-uma-senha-forte-do-banco
+SGI_HML_ADMIN_LOGIN=admin-homologacao
+SGI_HML_ADMIN_NAME=Administrador Homologação
+SGI_HML_ADMIN_PASSWORD=troque-por-uma-senha-forte-do-administrador
+```
+
+Troque os dois segredos antes de iniciar e compartilhe a senha do administrador somente com quem fará os testes. A senha fica no arquivo local `.env.homologacao`, não nos logs. Suba e confira a instalação:
+
+```powershell
+docker compose --env-file .env.homologacao -f compose.homologacao.yml up -d --build --wait
+docker compose --env-file .env.homologacao -f compose.homologacao.yml ps
+Invoke-WebRequest http://10.141.117.3:8100/api/v1/health
+```
+
+Acesse `http://10.141.117.3:8100/` a partir dos dispositivos na mesma rede. Se o Windows Defender Firewall bloquear a conexão, crie uma regra de entrada TCP somente para a sub-rede local autorizada (neste exemplo, `10.141.117.0/25`); não exponha a porta à internet. O servidor containerizado atende na porta `8100` do host. Logs: `docker compose --env-file .env.homologacao -f compose.homologacao.yml logs --tail 200 app db`.
+
+Para parar e preservar os dados: `docker compose --env-file .env.homologacao -f compose.homologacao.yml stop`. Para reiniciar: `... start`. A remoção dos containers sem apagar volumes é `... down`; para uma nova homologação realmente zerada, apague deliberadamente os volumes exclusivos com `... down --volumes` e então execute `up` novamente. Confira o nome do projeto antes de remover volumes.
 
 ## Testes automatizados
 
@@ -210,6 +259,12 @@ Para uma verificação de qualidade sem banco nem servidor:
 powershell -ExecutionPolicy Bypass -File tools/test-local.ps1 -Suite quality
 ```
 
+Durante o desenvolvimento, rode o subconjunto ligado à mudança:
+`composer test:unit` para regras PHP, `npm test` para JavaScript ou
+`npm --prefix tests/browser run test:offline-queue` para a regressão IndexedDB
+sem servidor nem banco SQL. Essas execuções dão feedback focalizado e não
+substituem o perfil completo ao concluir uma mudança funcional.
+
 Esse perfil executa `composer verify`, `npm run build`, `npm run check` e `npm test`. Ele não substitui integração e navegador. Antes e depois de refatorações, execute a suíte completa. Acrescente `-IncludeVisual` para as comparações de imagem.
 
 ### Execução sem banco
@@ -237,7 +292,12 @@ Compose for publicada no host, o padrão é o loopback `127.0.0.1`; use
 explícito pela rede local. Esse fluxo valida o projeto; não é o servidor de
 desenvolvimento do passo 5.
 
-Os relatórios ficam em `test-results/` e, conforme o executor, em `tests/browser/test-results/` e `tests/browser/playwright-report/`. Consulte [o guia de testes](docs/testing.md) para perfis, execução Docker do runner HTTP, configuração do Playwright e diagnóstico.
+Os executores `test-local.ps1` e `test-docker.ps1` gravam um manifesto
+`run-manifest.json` em `test-results/` com revisão, perfil, seleção, etapas,
+durações e código de saída. O runner de integração registra também a duração
+de cada cenário em `integration-timings.json`. Playwright grava resultados JSON
+junto aos relatórios HTML, traces e screenshots. Consulte [o guia de
+testes](docs/testing.md) para perfis e diagnóstico.
 
 ### Contas exclusivas dos fixtures de teste
 
@@ -253,10 +313,10 @@ Estas contas são preparadas pela suíte na **base isolada**, não pelo comando 
 ## Testar o modo offline manualmente
 
 1. Com a aplicação local funcionando e uma edição ativa com jogos, entre com o **mesário que você cadastrou**, em [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
-2. Aguarde a mensagem **Pronto para uso offline! 🟢**. O login e o preparo inicial precisam de conexão com o servidor.
+2. Clique em **Importar dados para uso offline** no painel e aguarde o indicador **Pronto para uso offline nesta aba preparada**. O login e a preparação precisam de conexão com o servidor.
 3. Na mesma aba, abra as ferramentas do navegador (**F12**), vá a **Network/Rede** e selecione **Offline**. Isso simula a perda de acesso ao servidor local; desligar apenas o Wi-Fi não interrompe o endereço `127.0.0.1`.
 4. Opere o placar e navegue pela aplicação na aba já preparada. Experimente gols, ocorrências e conclusão de partidas de mata-mata.
-5. Desative **Offline** (selecione **No throttling/Sem limitação**) e aguarde a sincronização. Confira os resultados persistidos após a reconexão. Operações recusadas permanecem na fila para revisão.
+5. Desative **Offline** (selecione **No throttling/Sem limitação**). O sistema continua offline até você clicar em **Reconectar ao servidor** no aviso. Se quiser atualizar as telas e os dados locais, volte ao painel e clique em **Importar dados para uso offline**. Para enviar operações pendentes, clique separadamente em **Sincronizar agora**. Confira os resultados persistidos; operações recusadas permanecem na fila para revisão.
 
 O modo offline usa uma casca de navegação previamente carregada e não utiliza Service Worker. Recarregar a página, fechar a aba ou abrir outra aba sem conexão não faz parte do fluxo suportado. Não limpe os dados do site/IndexedDB enquanto houver operações pendentes. Use sempre o mesmo endereço: `localhost` e `127.0.0.1`, assim como portas diferentes, têm armazenamentos separados no navegador.
 
@@ -319,3 +379,19 @@ Depois de mudar `.env` ou `php.ini`, reinicie o servidor local. Para investigar 
 ## Licença e direitos
 
 Desenvolvido para uso educacional e institucional no **SESI**. Todos os direitos reservados.
+
+### Recuperar pendências exportadas
+
+No painel do mesário, **Importar pendências de sincronização** abre o seletor de
+arquivos mesmo com a fila vazia. Selecione o JSON exportado, confira a versão,
+as dependências e os conflitos na prévia e confirme o envio. A janela informa as
+operações confirmadas e as que exigem revisão. **Ver pendências → Exportar
+pendências** preserva o material que continua pendente para uma nova tentativa.
+
+Use o mesmo operador e endereço do servidor que originaram o arquivo. Os arquivos
+v1 continuam sendo lidos quando contêm informação suficiente. Quando o arquivo
+perdeu o vínculo com a criação, preserve o navegador original e encaminhe a chave
+da operação e o arquivo ao administrador. O sistema mantém a operação para revisão.
+Após recuperar os envios, use **Importar dados para uso offline** para atualizar as
+telas com os dados confirmados do servidor. Rascunhos com referências locais que
+já existem no destino ficam preservados no backup de recuperação para revisão.

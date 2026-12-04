@@ -15,6 +15,8 @@ use RuntimeException;
 
 final class MysqliJogoGateway
 {
+    private ?bool $planningAvailable = null;
+
     public function __construct(private readonly mysqli $connection)
     {
     }
@@ -47,7 +49,7 @@ final class MysqliJogoGateway
                 AND jogos.status_jogo IN ('Agendado', 'Iniciado', 'Pausado')"
             : '';
         $sql = "SELECT jogos.id_jogo, jogos.nome_jogo, jogos.data_jogo,
-                       jogos.inicio_jogo, jogos.termino_jogo, jogos.status_jogo,
+                       jogos.inicio_jogo, jogos.termino_jogo, jogos.status_jogo, jogos.vencedor_wo_equipe_id,
                        jogos.tempo_restante_jogo, jogos.duracao_jogo,
                        jogos.tempo_extra_jogo, jogos.data_inicio_real,
                        UNIX_TIMESTAMP(jogos.data_inicio_real) AS data_inicio_epoch,
@@ -62,6 +64,7 @@ final class MysqliJogoGateway
                        modalidades.nome_modalidade,
                        modalidades.interclasses_id_interclasse AS id_interclasse,
                        modalidades.tipos_modalidades_id_tipo_modalidade,
+                       modalidades.contabiliza_artilharia,
                        tipos_modalidades.nome_tipo_modalidade,
                        locais.nome_local, categorias.nome_categoria,
                        GROUP_CONCAT(DISTINCT COALESCE(e.nome_equipe, t.nome_turma)
@@ -83,7 +86,7 @@ final class MysqliJogoGateway
                     INNER JOIN usuarios u ON u.id_usuario = a.usuarios_id_usuario
                     WHERE a.status_artilheiro = 'ativo' AND a.conta_no_placar = 1
                     GROUP BY a.jogos_id_jogo, a.usuarios_id_usuario, u.nome_usuario
-                ) art_top ON art_top.jogos_id_jogo = jogos.id_jogo AND art_top.rn = 1
+                ) art_top ON art_top.jogos_id_jogo = jogos.id_jogo AND art_top.rn = 1 AND modalidades.contabiliza_artilharia = 1
                 WHERE 1=1" . $filter['sql'] . $operational . ' GROUP BY jogos.id_jogo ORDER BY jogos.data_jogo ASC, jogos.inicio_jogo ASC';
         $statement = $this->prepare($sql);
         if ($filter['params'] !== []) {
@@ -126,7 +129,7 @@ final class MysqliJogoGateway
     public function find(int $id): ?array
     {
         $statement = $this->prepare(
-            'SELECT j.*, m.tipos_modalidades_id_tipo_modalidade, tm.nome_tipo_modalidade
+            'SELECT j.*, m.tipos_modalidades_id_tipo_modalidade, m.contabiliza_artilharia, tm.nome_tipo_modalidade
              FROM jogos j
              INNER JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade
              LEFT JOIN tipos_modalidades tm ON tm.id_tipo_modalidade = m.tipos_modalidades_id_tipo_modalidade
@@ -137,6 +140,19 @@ final class MysqliJogoGateway
         $row = $statement->get_result()->fetch_assoc() ?: null;
         $statement->close();
         return $row;
+    }
+
+    /** @param array<string,mixed> $context */
+    public function resolveTemporary(array $context): ?int
+    {
+        $modality = (int) ($context['modalidades_id_modalidade'] ?? $context['id_modalidade'] ?? 0);
+        $tag = trim((string) ($context['nome_jogo'] ?? ''));
+        if ($modality <= 0 || ChaveamentoRules::parse($tag) === null) {
+            throw new \InvalidArgumentException('Contexto do jogo temporário inválido.');
+        }
+        $game = MysqliChaveamentoRepository::buscarJogoPorTag($this->connection, $modality, $tag);
+
+        return $game === null ? null : (int) $game['id_jogo'];
     }
 
     public function editionOfGame(int $id): ?int
@@ -271,6 +287,20 @@ final class MysqliJogoGateway
             ];
             $candidate['data_jogo'] = JogoScheduleRules::normalizeDate($candidate['data_jogo']);
             JogoScheduleRules::assertWindow($candidate['inicio_jogo'], $candidate['termino_jogo']);
+            $publishedPlan = $this->planningAvailable()
+                ? $this->one("SELECT cn.id_no FROM cronograma_nos cn INNER JOIN interclasse_planejamentos ip ON ip.id_interclasse = cn.id_interclasse AND ip.versao_publicada = cn.cronograma_versao WHERE cn.id_jogo = ? AND ip.cronograma_status = 'publicado' AND ip.operacao_liberada = 1 LIMIT 1 FOR UPDATE", $id)
+                : null;
+            if ($publishedPlan !== null) {
+                $scheduleChanged = $candidate['nome_jogo'] !== (string) $lockedCurrent['nome_jogo']
+                    || $candidate['data_jogo'] !== JogoScheduleRules::normalizeDate($lockedCurrent['data_jogo'])
+                    || $candidate['inicio_jogo'] !== JogoScheduleRules::normalizeTime($lockedCurrent['inicio_jogo'])
+                    || $candidate['termino_jogo'] !== JogoScheduleRules::normalizeTime($lockedCurrent['termino_jogo'])
+                    || $candidate['locais_id_local'] !== ($lockedCurrent['locais_id_local'] === null ? null : (int) $lockedCurrent['locais_id_local'])
+                    || $candidate['modalidades_id_modalidade'] !== (int) $lockedCurrent['modalidades_id_modalidade'];
+                if ($scheduleChanged) {
+                    throw new \InvalidArgumentException('A programação do chaveamento publicado só pode seguir os horários da árvore vigente.');
+                }
+            }
             $oldEdition = $modalityEditions[$observedModality];
             $targetEdition = $modalityEditions[$requestedModality];
             if ($targetEdition !== $oldEdition) {
@@ -430,5 +460,19 @@ final class MysqliJogoGateway
         $row = $statement->get_result()->fetch_assoc() ?: null;
         $statement->close();
         return $row;
+    }
+
+    private function planningAvailable(): bool
+    {
+        if ($this->planningAvailable !== null) {
+            return $this->planningAvailable;
+        }
+        $result = $this->connection->query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'cronograma_nos' LIMIT 1");
+        if ($result === false) {
+            return $this->planningAvailable = false;
+        }
+        $exists = $result->num_rows > 0;
+        $result->free();
+        return $this->planningAvailable = $exists;
     }
 }

@@ -81,6 +81,27 @@ class PlacarAndArtilhariaTest
         $pontoConflitante = $mesario->postJson('api/v1/pontos', array_replace($pontoBase, ['usuarios_id_usuario' => $atleta2]), $pointMutation);
         Assertions::assertStatus('Chave de jogada reutilizada com outro atleta é rejeitada', $pontoConflitante, 409);
 
+        $descriptor = [
+            'method' => 'POST',
+            'path' => '/api/v1/pontos',
+            'operationId' => $pointMutation['X-SGI-Mutation-Id'],
+            'body' => json_encode($pontoBase, JSON_THROW_ON_ERROR),
+        ];
+        $receipt = $mesario->postJson('api/v1/sincronizacao/recibo', $descriptor);
+        Assertions::assert('Recuperação consulta confirmação transacional sem lançar outro ponto',
+            ($receipt['json']['committed'] ?? false) === true
+            && ($receipt['json']['receipt']['payload']['id'] ?? null) === ($resPonto['json']['id'] ?? null),
+        );
+        $invalidReceipt = $mesario->postJson('api/v1/sincronizacao/recibo', array_replace($descriptor, ['body' => '{}']));
+        Assertions::assert('Conteúdo divergente não expõe recibo', ($invalidReceipt['code'] ?? 0) >= 400);
+        $csrfReceipt = $mesario->postJson('api/v1/sincronizacao/recibo', $descriptor, ['X-SGI-CSRF' => 'invalid']);
+        Assertions::assertStatus('Recuperação exige CSRF', $csrfReceipt, 403);
+        $anonymousReceipt = (new TestClient())->postJson('api/v1/sincronizacao/recibo', $descriptor);
+        Assertions::assertStatus('Recuperação exige autenticação', $anonymousReceipt, 401);
+        $adminReceipt = new TestClient();
+        $adminReceipt->login('admin', '123');
+        Assertions::assertStatus('Outro operador não reutiliza recibo', $adminReceipt->postJson('api/v1/sincronizacao/recibo', $descriptor), 409);
+
         $pontosEquipe1 = [$pontoBase];
         for ($i = 0; $i < 2; $i++) {
             $pontosEquipe1[] = array_replace($pontoBase, ['chave_jogada' => 'regressao-ponto-' . bin2hex(random_bytes(5))]);

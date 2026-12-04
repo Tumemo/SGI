@@ -53,6 +53,125 @@ final class MysqliMutationStore
         return null;
     }
 
+    /** @param array<string,mixed>|null $expected */
+    public function guardRecovery(string $route, string $body, ?array $expected): void
+    {
+        $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        if ($route === 'lancar_resultado' || $route === 'jogos.put') {
+            $id = (int) ($data['id_jogo'] ?? 0);
+            if ($id <= 0) {
+                $context = $data['_contexto_offline'] ?? [];
+                $modality = (int) ($data['id_modalidade'] ?? $context['modalidades_id_modalidade'] ?? 0);
+                $tag = (string) ($data['nome_jogo'] ?? $context['nome_jogo'] ?? '');
+                $lookup = $this->connection->prepare('SELECT id_jogo FROM jogos WHERE modalidades_id_modalidade = ? AND nome_jogo = ? LIMIT 2 FOR UPDATE');
+                $lookup->bind_param('is', $modality, $tag);
+                $lookup->execute();
+                $games = $lookup->get_result()->fetch_all(MYSQLI_ASSOC);
+                $lookup->close();
+                if ($games === [] && $route === 'lancar_resultado') {
+                    return;
+                }
+                if (count($games) !== 1) {
+                    throw new MutationConflict('O jogo temporário não possui correspondência única.');
+                }
+                $id = (int) $games[0]['id_jogo'];
+            }
+            $stmt = $this->connection->prepare('SELECT status_jogo, tempo_restante_jogo, duracao_jogo, tempo_extra_jogo FROM jogos WHERE id_jogo = ? FOR UPDATE');
+            $fields = ['status_jogo', 'tempo_restante_jogo', 'duracao_jogo', 'tempo_extra_jogo'];
+        } elseif ($route === 'ocorrencias.put') {
+            $id = (int) ($data['id_ocorrencia'] ?? 0);
+            $stmt = $this->connection->prepare('SELECT titulo_ocorrencia, descricao_ocorrencia, penalidade, status_ocorrencia FROM ocorrencias WHERE id_ocorrencia = ? FOR UPDATE');
+            $fields = ['titulo_ocorrencia', 'descricao_ocorrencia', 'penalidade', 'status_ocorrencia'];
+        } else {
+            return;
+        }
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if ($row === null) {
+            throw new MutationConflict('Recurso da recuperação não encontrado.');
+        }
+        if (in_array($row['status_jogo'] ?? '', ['Concluido', 'Finalizado'], true)) {
+            throw new MutationConflict('Resultado já encerrado. A recuperação exige revisão do estado atual.');
+        }
+        if ($route === 'lancar_resultado') {
+            return;
+        }
+        if ($expected === null || !array_key_exists($fields[0], $expected) || ($route === 'ocorrencias.put' && !array_key_exists('descricao_ocorrencia', $expected))) {
+            throw new MutationConflict('Arquivo sem estado anterior verificável. Revise o recurso no dispositivo original.');
+        }
+        foreach ($fields as $field) {
+            if (!array_key_exists($field, $expected)) {
+                continue;
+            }
+            $actual = $row[$field];
+            if (($row['status_jogo'] ?? '') === 'Agendado' && $field !== 'status_jogo' && $actual === null) {
+                continue;
+            }
+            if ($field === 'descricao_ocorrencia') {
+                $actual = preg_replace('/^(?:\\[JOGO:-?\\d+\\])?(?:\\[TURMA:\\d+\\])?/', '', (string) $actual);
+            }
+            if ((string) $actual !== (string) $expected[$field]) {
+                throw new MutationConflict('O recurso mudou desde o registro offline. A operação foi preservada para revisão.');
+            }
+        }
+    }
+
+    public function recoveryEdition(string $route, string $body): ?int
+    {
+        $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($data)) {
+            throw new \InvalidArgumentException('O corpo deve ser um objeto JSON.');
+        }
+        $gameId = (int) ($data['id_jogo'] ?? $data['jogos_id_jogo'] ?? 0);
+        if ($gameId > 0) {
+            $sql = 'SELECT m.interclasses_id_interclasse FROM jogos j INNER JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade WHERE j.id_jogo = ?';
+            $id = $gameId;
+        } elseif ($route === 'ocorrencias.put') {
+            $sql = 'SELECT u.interclasses_id_interclasse FROM ocorrencias o INNER JOIN usuarios u ON u.id_usuario = o.usuarios_id_usuario WHERE o.id_ocorrencia = ?';
+            $id = (int) ($data['id_ocorrencia'] ?? 0);
+        } elseif ($route === 'ponto.put') {
+            $sql = 'SELECT m.interclasses_id_interclasse FROM artilheiros a INNER JOIN jogos j ON j.id_jogo = a.jogos_id_jogo INNER JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade WHERE a.id_artilheiro = ?';
+            $id = (int) ($data['id_ponto'] ?? 0);
+        } elseif ($route === 'ocorrencias.post' && $gameId === 0) {
+            $sql = 'SELECT interclasses_id_interclasse FROM usuarios WHERE id_usuario = ?';
+            $id = (int) ($data['usuarios_id_usuario'] ?? 0);
+        } elseif ($route === 'ocorrencias_turmas.post') {
+            $sql = 'SELECT interclasses_id_interclasse FROM turmas WHERE id_turma = ?';
+            $id = (int) ($data['id_turma'] ?? $data['turmas_id_turma'] ?? 0);
+        } else {
+            $sql = 'SELECT interclasses_id_interclasse FROM modalidades WHERE id_modalidade = ?';
+            $id = (int) ($data['id_modalidade'] ?? $data['_contexto_offline']['modalidades_id_modalidade'] ?? 0);
+        }
+        $stmt = $this->connection->prepare($sql);
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_row();
+        $stmt->close();
+
+        return $row === null ? null : (int) $row[0];
+    }
+
+    /** @return array{status:int,payload:array<string,mixed>}|null */
+    public function receipt(string $route, MutationIdentity $identity): ?array
+    {
+        $stmt = $this->connection->prepare('SELECT status_http, resposta_json, request_hash FROM sincronizacoes_idempotentes WHERE rota = ? AND chave_mutacao = ?');
+        $key = $identity->key;
+        $stmt->bind_param('ss', $route, $key);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if ($row === null) {
+            return null;
+        }
+        if ($row['request_hash'] === null || !hash_equals($row['request_hash'], $identity->fingerprint)) {
+            throw new MutationConflict('Identidade ou conteúdo do recibo divergente.');
+        }
+
+        return ['status' => (int) $row['status_http'], 'payload' => json_decode($row['resposta_json'], true, 512, JSON_THROW_ON_ERROR)];
+    }
+
     /** @param array<string,mixed> $payload */
     public function complete(string $route, MutationIdentity $identity, int $status, array $payload): void
     {

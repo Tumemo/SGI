@@ -105,21 +105,13 @@ async function importarPendenciaInerte(page, sufixo, needsReview = false) {
         const apiBase = String(window.SGI_API_BASE || '/api/v1/').replace(/\/?$/, '/');
         const url = new URL(`${apiBase}e07-feedback-pending`, window.location.href).href;
         const mutationId = `${sessionKey}-e07-${id}`;
-        return window.SGIOffline.importPending(JSON.stringify({
-            schemaVersion: 1,
-            items: [{
-                method: 'POST',
-                url,
-                body: JSON.stringify({ marker: id }),
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-SGI-Mutation-Id': mutationId,
-                },
-                createdAt: Date.now(),
-                tries: 0,
-                needsReview: revisar,
-            }],
-        }));
+        // Este cenário exercita os estados visuais da fila com transporte controlado.
+        // A rota inerte não faz parte do contrato permitido para arquivos importados.
+        const item = await window.SGIOffline.queueMutation('POST', url, JSON.stringify({ marker: id }), {
+            'Content-Type': 'application/json', 'X-SGI-Mutation-Id': mutationId,
+        });
+        if (revisar) { item.needsReview = true; await window.SGIOffline.updatePending(item); }
+        return item;
     }, { sufixo, needsReview });
 }
 
@@ -166,6 +158,7 @@ test('distingue estado do placar e da sincronização com ações acessíveis em
     await page.locator('#form_desktop .ipt-senha').fill('123');
     await page.locator('#form_desktop button[type="submit"]').click();
     await page.waitForURL(/\/painel\?id=\d+/, { waitUntil: 'domcontentloaded' });
+    await page.locator('#sgi-importar-dependencias').click();
     await expect(page.locator('#sgi-offline-ok')).toBeVisible({ timeout: 120_000 });
 
     // Só começamos a controlar respostas depois que a sessão real do mesário
@@ -271,6 +264,8 @@ test('distingue estado do placar e da sincronização com ações acessíveis em
     expect.soft(await banner.innerText()).toMatch(/SEM CONEXÃO.*REVISÃO/i);
     expect.soft(await banner.innerText()).toMatch(/revisão.*exporte as pendências/i);
     await context.setOffline(false);
+    await expect.poll(() => page.evaluate(() => window.SGIOffline.getState().online)).toBe(false);
+    await page.locator('.sgi-offline-banner-reconnect').click();
     await expect.poll(() => page.evaluate(() => window.SGIOffline.getState().online)).toBe(true);
     await expect(banner).toContainText('REVISÃO NECESSÁRIA');
 
@@ -351,10 +346,11 @@ test('distingue estado do placar e da sincronização com ações acessíveis em
     expect(offlineSnapshot.pending).toBe(1);
     await expect(page.locator('#sgi-offline-ok')).toBeHidden();
     expect.soft(await banner.innerText()).toMatch(/Sem conexão/i);
-    await expect(retryButton).toBeVisible();
+    await expect(retryButton).toBeHidden();
+    await expect(page.locator('.sgi-offline-banner-reconnect')).toBeVisible();
     const detailsToggle = page.getByRole('button', { name: 'Ver pendências' });
     await expect(detailsToggle).toBeVisible();
-    await expect(retryButton).toBeVisible();
+    await expect(retryButton).toBeHidden();
     await expect(exportButton).toBeHidden();
     await expect(importButton).toBeHidden();
 

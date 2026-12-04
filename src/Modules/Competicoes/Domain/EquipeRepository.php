@@ -14,10 +14,8 @@ interface EquipeRepository
      */
     public function create(array $data): array;
 
-    /**
-     * @param list<int> $userIds
-     */
-    public function addUsers(int $teamId, array $userIds): void;
+    /** @param list<int> $userIds @return array<string, mixed> */
+    public function addUsers(int $teamId, array $userIds, bool $distribute = false): array;
 
     public function removeUser(int $teamId, int $userId): void;
 

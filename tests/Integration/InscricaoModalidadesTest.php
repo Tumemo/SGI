@@ -34,6 +34,12 @@ class InscricaoModalidadesTest
         ]);
         Assertions::assertStatus('Aluno de teste vinculado à edição', $novoAluno, 200);
         $idAluno = (int) ($novoAluno['json']['id_usuario'] ?? $novoAluno['json']['id'] ?? 0);
+        $antesDaInscricao = $admin->get("api/v1/usuarios?acao=listar_competidores&id_turma=$idTurmaAluno&id_interclasse=$idEdicao");
+        $alunoSemModalidade = current(array_filter(
+            $antesDaInscricao['json']['competidores'] ?? [],
+            static fn (array $competidor): bool => (int) ($competidor['id_usuario'] ?? 0) === $idAluno,
+        ));
+        Assertions::assert('Aluno ainda sem inscrição recebe lista de modalidades vazia', ($alunoSemModalidade['modalidades'] ?? null) === []);
         $senha = (string) ($novoAluno['json']['senha_temporaria'] ?? '');
         $aluno = new TestClient();
         $loginAluno = $aluno->login($matricula, $senha);
@@ -72,16 +78,36 @@ class InscricaoModalidadesTest
         ]);
         Assertions::assertStatus("Inscrição válida retorna sucesso", $resInscricao, 200);
         Assertions::assert("Inscrição válida confirma sucesso no corpo", ($resInscricao['json']['success'] ?? false) === true);
+        $esperadas = array_values(array_unique(array_map(
+            static fn (array $equipe): int => (int) ($equipe['modalidades_id_modalidade'] ?? 0),
+            [$eqsTurma[0], $eqsTurma[1]],
+        )));
+        sort($esperadas);
+        $alunosInscritos = $admin->get("api/v1/usuarios?acao=listar_competidores&id_turma=$idTurmaAluno&id_interclasse=$idEdicao");
+        $alunoInscrito = current(array_filter(
+            $alunosInscritos['json']['competidores'] ?? [],
+            static fn (array $competidor): bool => (int) ($competidor['id_usuario'] ?? 0) === $idAluno,
+        ));
+        $recebidas = array_map('intval', array_column($alunoInscrito['modalidades'] ?? [], 'id_modalidade'));
+        sort($recebidas);
+        Assertions::assert('Listagem da turma mostra as modalidades inscritas sem duplicar aluno',
+            count(array_filter($alunosInscritos['json']['competidores'] ?? [],
+                static fn (array $competidor): bool => (int) ($competidor['id_usuario'] ?? 0) === $idAluno)) === 1
+            && $recebidas === $esperadas
+            && count(array_filter($alunoInscrito['modalidades'] ?? [],
+                static fn (array $modalidade): bool => trim((string) ($modalidade['nome_modalidade'] ?? '')) !== '')) === count($esperadas));
         foreach ([$idEq1, $idEq2] as $idEquipe) {
             $membros = $admin->get('api/v1/equipes?id_equipe=' . $idEquipe);
             $encontrado = false;
             foreach (($membros['json'] ?? []) as $membro) {
                 if ((int) ($membro['id_usuario'] ?? 0) === $idAluno) {
-                    $encontrado = true;
+                    $modalidadesMembro = array_map('intval', array_column($membro['modalidades'] ?? [], 'id_modalidade'));
+                    sort($modalidadesMembro);
+                    $encontrado = $modalidadesMembro === $esperadas;
                     break;
                 }
             }
-            Assertions::assert("Inscrição persistida na equipe {$idEquipe}", $encontrado);
+            Assertions::assert("Elenco da equipe {$idEquipe} mostra todas as modalidades do aluno", $encontrado);
         }
 
         // 10.3 Bloqueio de inscrição por usuário anônimo
@@ -153,10 +179,9 @@ class InscricaoModalidadesTest
             'id_equipes' => [$femaleTeam['team'], $maleTeam['team']],
         ]);
         Assertions::assert(
-            'POST direto mantém o lote parcial: MASC entra na modalidade MASC e a FEM é recusada',
-            ($genderBatch['code'] ?? 0) === 200
-                && ($genderBatch['json']['success'] ?? false) === true
-                && (int) ($genderBatch['json']['insercoes'] ?? 0) === 1
+            'POST direto rejeita o lote inteiro quando uma modalidade é inválida',
+            ($genderBatch['code'] ?? 0) === 409
+                && ($genderBatch['json']['success'] ?? true) === false
                 && self::hasErrorContaining($genderBatch, 'gênero'),
             (string) ($genderBatch['body'] ?? ''),
         );
@@ -165,9 +190,15 @@ class InscricaoModalidadesTest
             !self::hasMembership($database, $femaleTeam['team'], $male['id']),
         );
         Assertions::assert(
-            'Modalidade MASC compatível mantém a inscrição do lote',
-            self::hasMembership($database, $maleTeam['team'], $male['id']),
+            'Modalidade MASC compatível não é gravada pelo lote rejeitado',
+            !self::hasMembership($database, $maleTeam['team'], $male['id']),
         );
+
+        $validMale = $maleClient->postJson('api/v1/inscricoes', [
+            'id_interclasse' => $editionId,
+            'id_equipes' => [$maleTeam['team']],
+        ]);
+        Assertions::assert('Inscrição válida posterior ao lote rejeitado é aceita', ($validMale['code'] ?? 0) === 200 && ($validMale['json']['success'] ?? false) === true);
 
         $sameInscriptionRetry = $maleClient->postJson('api/v1/inscricoes', [
             'id_interclasse' => $editionId,
@@ -214,11 +245,9 @@ class InscricaoModalidadesTest
             'id_equipes' => [$wrongCategoryTeam['team'], $mixedTeam['team']],
         ]);
         Assertions::assert(
-            'Erro de categoria é reportado junto com a modalidade MISTO já existente',
-            ($scopeBatch['code'] ?? 0) === 200
-                && ($scopeBatch['json']['success'] ?? false) === true
-                && (int) ($scopeBatch['json']['insercoes'] ?? -1) === 0
-                && (int) ($scopeBatch['json']['ja_existentes'] ?? 0) === 1
+            'Erro de categoria rejeita o lote sem alterar modalidade já existente',
+            ($scopeBatch['code'] ?? 0) === 409
+                && ($scopeBatch['json']['success'] ?? true) === false
                 && self::hasErrorContaining($scopeBatch, 'categoria'),
             (string) ($scopeBatch['body'] ?? ''),
         );

@@ -36,3 +36,193 @@ top: 20px;
 .sgi-u-min-width-0 {
     min-width: 0;
 }
+
+:root {
+    --sgi-tour-surface: var(--bs-white, #fff);
+    --sgi-tour-text: var(--bs-body-color, #212529);
+    --sgi-tour-border: var(--bs-border-color, #dee2e6);
+    --sgi-tour-focus: var(--bs-body-color, #212529);
+    --sgi-tour-shadow: 0 1.5rem 4rem rgba(15, 23, 42, .22);
+}
+
+.sgi-tour-root {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+
+.sgi-tour-root::backdrop {
+    background: transparent;
+}
+
+.sgi-tour-open {
+    overflow: hidden !important;
+    overscroll-behavior: none;
+}
+
+.sgi-tour-backdrop {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.sgi-tour-shade {
+    fill: rgba(35, 39, 43, .58);
+}
+
+.sgi-tour-frame {
+    fill: none;
+    stroke: var(--bs-primary, #e30613);
+    stroke-width: 2;
+}
+
+.sgi-tour-highlight {
+    outline: 2px solid var(--bs-primary, #e30613);
+    outline-offset: 3px;
+    border-radius: .5rem;
+}
+
+.sgi-tour-backdrop foreignObject {
+    overflow: visible;
+}
+
+.sgi-tour-card-position {
+    overflow: visible;
+    pointer-events: none;
+}
+
+.sgi-tour-dialog {
+    position: relative;
+    width: 100%;
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    padding: 1.75rem;
+    color: var(--sgi-tour-text);
+    background: var(--sgi-tour-surface);
+    border: 1px solid var(--sgi-tour-border);
+    border-radius: 1rem;
+    box-shadow: var(--sgi-tour-shadow);
+    pointer-events: auto;
+}
+
+.sgi-tour-dialog button {
+    pointer-events: auto;
+}
+
+.sgi-tour-dialog:focus {
+    outline: none;
+}
+
+.sgi-tour-dialog button:focus-visible,
+.sgi-tour-help:focus-visible {
+    outline: 3px solid var(--sgi-tour-focus);
+    outline-offset: 3px;
+}
+
+
+.sgi-tour-count {
+    margin-bottom: .75rem;
+    color: var(--bs-secondary-color, #6c757d);
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.sgi-tour-dialog h2 {
+    margin-bottom: .5rem;
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.sgi-tour-dialog p:last-of-type {
+    margin-bottom: 1.5rem;
+    line-height: 1.6;
+    color: var(--bs-secondary-color, #6c757d);
+}
+
+.sgi-tour-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: .5rem;
+}
+
+.sgi-tour-actions-last .sgi-tour-next {
+    grid-column: 1 / -1;
+}
+
+.sgi-tour-actions button {
+    min-height: 2.75rem;
+}
+
+.sgi-tour-finish {
+    grid-column: 1 / -1;
+    color: #fff;
+    background-color: var(--bs-danger, #dc3545);
+    border-color: var(--bs-danger, #dc3545);
+}
+
+.sgi-tour-actions .sgi-tour-continue,
+.sgi-tour-actions .sgi-tour-cancel,
+.sgi-tour-actions .sgi-tour-finish {
+    min-height: 2.75rem;
+    padding: .625rem 1rem;
+    border: 1px solid transparent;
+    border-radius: var(--bs-btn-border-radius, .375rem);
+    font: inherit;
+    font-weight: 600;
+}
+
+.sgi-tour-actions .sgi-tour-continue {
+    color: #fff;
+    background: var(--bs-primary, #0d6efd);
+}
+
+.sgi-tour-actions .sgi-tour-cancel {
+    color: var(--bs-body-color, #212529);
+    border-color: var(--bs-border-color, #dee2e6);
+    background: var(--bs-white, #fff);
+}
+
+.sgi-tour-actions button:disabled {
+    opacity: .65;
+}
+
+.sgi-tour-help {
+    position: fixed;
+    z-index: 1020;
+    right: 1rem;
+    bottom: 1rem;
+    min-height: 2.75rem;
+    box-shadow: 0 .25rem .75rem rgba(15, 23, 42, .16);
+}
+
+@media (max-width: 575.98px) {
+    .sgi-tour-dialog {
+        padding: 1rem;
+    }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sgi-tour-dialog,
+    .sgi-tour-help {
+        scroll-behavior: auto;
+        animation: none;
+        transition: none;
+    }
+}

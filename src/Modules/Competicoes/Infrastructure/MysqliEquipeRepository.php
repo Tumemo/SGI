@@ -8,15 +8,20 @@ use App\Modules\Competicoes\Application\EquipeLimiteException;
 use App\Modules\Competicoes\Domain\EquipeCapacityRules;
 use App\Modules\Competicoes\Domain\EquipeRepository;
 use App\Modules\Competicoes\Domain\EquipeRosterRules;
+use App\Modules\Competicoes\Domain\CronogramaRepository;
+use App\Modules\Competicoes\Domain\CronogramaRules;
 use App\Shared\Database\Transaction;
 use mysqli;
 use RuntimeException;
 
 final class MysqliEquipeRepository implements EquipeRepository
 {
-    public function __construct(private readonly mysqli $connection)
+    public function __construct(private readonly mysqli $connection, private readonly ?CronogramaRepository $cronograma = null)
     {
     }
+
+    private ?bool $planningAvailable = null;
+    private ?bool $teamPlanningAvailable = null;
 
     public function create(array $data): array
     {
@@ -56,13 +61,14 @@ final class MysqliEquipeRepository implements EquipeRepository
         }
     }
 
-    public function addUsers(int $teamId, array $userIds): void
+    public function addUsers(int $teamId, array $userIds, bool $distribute = false): array
     {
         if ($userIds === []) {
-            return;
+            return ['distribuicao' => [], 'nomes_equipes' => [], 'vagas_disponiveis' => 0];
         }
 
-        $lockIds = array_values(array_unique(array_map('intval', $userIds)));
+        $requestIds = array_values(array_unique(array_map('intval', $userIds)));
+        $lockIds = $requestIds;
         sort($lockIds, SORT_NUMERIC);
 
         // Find the serialization lock before opening the transaction. A plain
@@ -94,7 +100,7 @@ final class MysqliEquipeRepository implements EquipeRepository
             }
 
             $students = [];
-            foreach ($lockIds as $userId) {
+            foreach ($requestIds as $userId) {
                 $student = $this->one(
                     'SELECT id_usuario, nivel_usuario, status_usuario, genero_usuario,
                             turmas_id_turma, interclasses_id_interclasse
@@ -145,7 +151,7 @@ final class MysqliEquipeRepository implements EquipeRepository
             }
 
             $newUserIds = [];
-            foreach ($lockIds as $userId) {
+            foreach ($requestIds as $userId) {
                 $student = $students[$userId];
                 $memberships = $this->activeMembershipsInEdition($userId, $editionId);
                 $alreadyOnTarget = false;
@@ -165,7 +171,9 @@ final class MysqliEquipeRepository implements EquipeRepository
                     continue;
                 }
 
-                EquipeRosterRules::validarAluno($student, $team, $class, $modality);
+                if (!$distribute) {
+                    EquipeRosterRules::validarAluno($student, $team, $class, $modality);
+                }
                 $existingModalityIds = array_values(array_unique(array_map(
                     static fn (array $membership): int => (int) $membership['id_modalidade'],
                     $memberships,
@@ -175,16 +183,98 @@ final class MysqliEquipeRepository implements EquipeRepository
             }
 
             $newMembers = count($newUserIds);
+            $destinations = [];
+            $teams = [];
             if ($newMembers > 0) {
-                $teamMembers = $this->activeMemberCountForTeam($teamId);
-                $maxMembers = $modality['max_inscrito_modalidade'] === null
+                $plannedConfig = $this->plannedModality($modalityId);
+                $maxMembers = $plannedConfig !== null
+                    ? (int) $plannedConfig['max_inscritos_equipe']
+                    : ($modality['max_inscrito_modalidade'] === null
                     ? null
-                    : (int) $modality['max_inscrito_modalidade'];
-                EquipeRosterRules::validarCapacidadeEquipe($teamMembers, $newMembers, $maxMembers);
-
+                    : (int) $modality['max_inscrito_modalidade']);
                 $modalityMembers = $this->activeMemberCountForModalityClass($modalityId, $classId);
-                $maxTeams = $modality['max_equipes'] === null ? null : (int) $modality['max_equipes'];
-                EquipeRosterRules::validarCapacidadeModalidade($modalityMembers, $newMembers, $maxMembers, $maxTeams);
+                $maxTeams = $plannedConfig !== null
+                    ? (int) $plannedConfig['equipes_planejadas']
+                    : ($modality['max_equipes'] === null ? null : (int) $modality['max_equipes']);
+                $teams = $plannedConfig !== null
+                    ? $this->all(
+                        "SELECT e.id_equipe, e.nome_equipe, ep.ordem_planejada
+                         FROM equipes e
+                         INNER JOIN equipe_planejamentos ep ON ep.id_equipe = e.id_equipe AND ep.planejada = 1
+                         WHERE e.modalidades_id_modalidade = ? AND e.turmas_id_turma = ? AND e.status_equipe = '1'
+                         ORDER BY ep.ordem_planejada, e.id_equipe FOR UPDATE",
+                        'ii',
+                        [$modalityId, $classId],
+                    )
+                    : $this->all(
+                        "SELECT id_equipe, nome_equipe, 0 AS ordem_planejada
+                         FROM equipes
+                         WHERE modalidades_id_modalidade = ? AND turmas_id_turma = ? AND status_equipe = '1'
+                         ORDER BY id_equipe FOR UPDATE",
+                        'ii',
+                        [$modalityId, $classId],
+                    );
+                if ($distribute) {
+                    if ($maxTeams !== null && $maxTeams > 0) {
+                        $teams = array_slice($teams, 0, $maxTeams);
+                    }
+                    $teamIds = array_map('intval', array_column($teams, 'id_equipe'));
+                    $start = array_search($teamId, $teamIds, true);
+                    if ($start === false) {
+                        throw new \InvalidArgumentException('A equipe selecionada não está disponível para distribuição.');
+                    }
+                    $teams = array_merge(array_slice($teams, (int) $start), array_slice($teams, 0, (int) $start));
+                } else {
+                    $teams = [$team];
+                }
+                $counts = [];
+                foreach ($teams as $candidate) {
+                    $candidateId = (int) $candidate['id_equipe'];
+                    $counts[$candidateId] = $this->activeMemberCountForTeam($candidateId);
+                }
+                $capacity = array_sum(array_map(static fn (int $count): int => max(0, ($maxMembers ?? PHP_INT_MAX) - $count), $counts));
+                if ($distribute && $maxMembers !== null && $maxMembers > 0 && $maxTeams !== null && $maxTeams > 0
+                    && $this->canExpandTeams($editionId)
+                ) {
+                    while (count($teams) < $maxTeams && $capacity < count($newUserIds)) {
+                        $order = 1;
+                        foreach ($teams as $candidate) {
+                            $order = max($order, (int) ($candidate['ordem_planejada'] ?? 0) + 1);
+                        }
+                        $created = $this->createDistributionTeam($modalityId, $classId, $plannedConfig, $order);
+                        $teams[] = $created;
+                        $counts[(int) $created['id_equipe']] = 0;
+                        $capacity += $maxMembers;
+                    }
+                }
+                $capacity = $maxMembers === null || $maxMembers <= 0 ? count($newUserIds) : $capacity;
+                $totalCapacity = $maxMembers !== null && $maxMembers > 0 && $maxTeams !== null && $maxTeams > 0 ? $maxMembers * $maxTeams : PHP_INT_MAX;
+                $available = max(0, min($capacity, $totalCapacity - $modalityMembers));
+                if (count($newUserIds) > $available) {
+                    throw new EquipeLimiteException(
+                        'Há apenas ' . $available . ' vagas restantes nesta modalidade e turma.',
+                        $available,
+                    );
+                }
+                foreach ($newUserIds as $newUserId) {
+                    $assigned = false;
+                    foreach ($teams as $candidate) {
+                        $candidateId = (int) $candidate['id_equipe'];
+                        if ($maxMembers !== null && $maxMembers > 0 && $counts[$candidateId] >= $maxMembers) {
+                            continue;
+                        }
+                        $candidateTeam = [...$team, 'id_equipe' => $candidateId, 'nome_equipe' => $candidate['nome_equipe'] ?? ''];
+                        EquipeRosterRules::validarAluno($students[$newUserId], $candidateTeam, $class, $modality);
+                        $this->assertScheduleCompatibility($newUserId, $editionId, $candidateId, $modalityId);
+                        $destinations[$candidateId][] = $newUserId;
+                        $counts[$candidateId]++;
+                        $assigned = true;
+                        break;
+                    }
+                    if (!$assigned) {
+                        throw new EquipeLimiteException('Não há equipes elegíveis suficientes para este lote.');
+                    }
+                }
 
                 $statement = $this->connection->prepare(
                     'INSERT IGNORE INTO equipes_has_usuarios (equipes_id_equipe, usuarios_id_usuario) VALUES (?, ?)',
@@ -194,20 +284,43 @@ final class MysqliEquipeRepository implements EquipeRepository
                 }
                 $userId = 0;
                 $statement->bind_param('ii', $teamId, $userId);
-                foreach ($newUserIds as $userId) {
-                    if (!$statement->execute()) {
-                        $statement->close();
-                        throw new RuntimeException('Não foi possível vincular usuários à equipe.');
+                foreach ($destinations as $destinationId => $destinationUsers) {
+                    $teamId = (int) $destinationId;
+                    foreach ($destinationUsers as $userId) {
+                        if (!$statement->execute()) {
+                            $statement->close();
+                            throw new RuntimeException('Não foi possível vincular usuários à equipe.');
+                        }
                     }
                 }
                 $statement->close();
             }
 
+            $teamNames = [];
+            foreach ($teams as $candidate) {
+                $teamNames[(int) $candidate['id_equipe']] = (string) ($candidate['nome_equipe'] ?? '');
+            }
+            $result = ['distribuicao' => $destinations, 'nomes_equipes' => $teamNames, 'vagas_disponiveis' => 0];
             Transaction::commit($this->connection);
+            return $result;
         } catch (\Throwable $exception) {
             Transaction::rollback($this->connection);
             throw $exception;
         }
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function all(string $sql, string $types, array $params): array
+    {
+        $statement = $this->connection->prepare($sql);
+        if ($statement === false) {
+            throw new RuntimeException('Não foi possível consultar equipes disponíveis.');
+        }
+        $statement->bind_param($types, ...$params);
+        $statement->execute();
+        $rows = $statement->get_result()->fetch_all(MYSQLI_ASSOC);
+        $statement->close();
+        return $rows;
     }
 
     /** @return list<array{id_equipe:int,id_modalidade:int}> */
@@ -262,6 +375,134 @@ final class MysqliEquipeRepository implements EquipeRepository
              WHERE e.modalidades_id_modalidade = ? AND e.turmas_id_turma = ?",
             [$modalityId, $classId],
         );
+    }
+
+    private function assertScheduleCompatibility(int $userId, int $editionId, int $teamId, int $modalityId): void
+    {
+        if ($this->cronograma === null || !$this->planningAvailable()) {
+            return;
+        }
+        $edition = $this->one('SELECT cronograma_status, inscricoes_status, inscricoes_abertura, inscricoes_encerramento FROM interclasse_planejamentos WHERE id_interclasse = ? LIMIT 1', 'i', [$editionId]);
+        if ($edition === null) {
+            return;
+        }
+        // O elenco administrativo é preparado antes da publicação. A janela
+        // pública de inscrições só deve ser exigida pelo caso de uso de
+        // inscrição; no rascunho/revisão ainda não há compromissos publicados
+        // contra os quais comparar a equipe.
+        if ((string) ($edition['cronograma_status'] ?? CronogramaRules::RASCUNHO) !== CronogramaRules::PUBLICADO) {
+            return;
+        }
+        $prepared = $this->one('SELECT id_equipe FROM equipe_planejamentos WHERE id_equipe = ? AND planejada = 1 LIMIT 1', 'i', [$teamId]);
+        if ($prepared === null) {
+            throw new \InvalidArgumentException('A equipe ainda não foi preparada no cronograma publicado.');
+        }
+        $existingIds = array_map(static fn (array $row): int => (int) $row['id_equipe'], $this->activeMembershipsInEdition($userId, $editionId));
+        $existingCommitments = $this->cronograma->commitmentsForTeams($editionId, $existingIds);
+        $candidateCommitments = $this->cronograma->commitmentsForTeams($editionId, [$teamId]);
+        foreach ($candidateCommitments as $candidate) {
+            foreach ($existingCommitments as $existing) {
+                if ((int) $candidate['id_modalidade'] === (int) $existing['id_modalidade']) {
+                    continue;
+                }
+                if (CronogramaRules::schedulesConflict($candidate, $existing)) {
+                    throw new \InvalidArgumentException(sprintf('Conflito de agenda entre as modalidades %s e %s.', $modalityId, (int) $existing['id_modalidade']));
+                }
+            }
+        }
+    }
+
+    private function planningAvailable(): bool
+    {
+        if ($this->planningAvailable !== null) {
+            return $this->planningAvailable;
+        }
+        $result = $this->connection->query("SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'interclasse_planejamentos'");
+        if ($result === false) {
+            return $this->planningAvailable = false;
+        }
+        $row = $result->fetch_assoc();
+        $result->free();
+        return $this->planningAvailable = ((int) ($row['total'] ?? 0) > 0);
+    }
+
+    private function teamPlanningAvailable(): bool
+    {
+        if ($this->teamPlanningAvailable !== null) {
+            return $this->teamPlanningAvailable;
+        }
+        $result = $this->connection->query(
+            "SELECT COUNT(*) AS total FROM information_schema.tables
+             WHERE table_schema = DATABASE()
+               AND table_name IN ('modalidade_planejamentos', 'equipe_planejamentos')",
+        );
+        if ($result === false) {
+            return $this->teamPlanningAvailable = false;
+        }
+        $row = $result->fetch_assoc();
+        $result->free();
+        return $this->teamPlanningAvailable = ((int) ($row['total'] ?? 0) === 2);
+    }
+
+    private function canExpandTeams(int $editionId): bool
+    {
+        if (!$this->planningAvailable()) {
+            return true;
+        }
+        $edition = $this->one(
+            'SELECT cronograma_status FROM interclasse_planejamentos WHERE id_interclasse = ? LIMIT 1',
+            'i',
+            [$editionId],
+        );
+        return $edition === null || (string) $edition['cronograma_status'] !== CronogramaRules::PUBLICADO;
+    }
+
+    /** @param array<string, mixed>|null $plannedConfig @return array<string, mixed> */
+    private function createDistributionTeam(int $modalityId, int $classId, ?array $plannedConfig, int $order): array
+    {
+        $name = $this->generateName($modalityId, $classId);
+        $status = '1';
+        $statement = $this->connection->prepare(
+            'INSERT INTO equipes (modalidades_id_modalidade, turmas_id_turma, status_equipe, nome_equipe) VALUES (?, ?, ?, ?)',
+        );
+        if ($statement === false) {
+            throw new RuntimeException('Não foi possível preparar equipe disponível para distribuição.');
+        }
+        $statement->bind_param('iiss', $modalityId, $classId, $status, $name);
+        if (!$statement->execute()) {
+            $statement->close();
+            throw new RuntimeException('Não foi possível criar equipe disponível para distribuição.');
+        }
+        $teamId = (int) $this->connection->insert_id;
+        $statement->close();
+
+        if ($plannedConfig !== null) {
+            $minimum = (int) ($plannedConfig['min_inscritos_equipe'] ?? 0);
+            $maximum = (int) $plannedConfig['max_inscritos_equipe'];
+            $planning = $this->connection->prepare(
+                'INSERT INTO equipe_planejamentos (id_equipe, ordem_planejada, planejada, min_inscritos, max_inscritos) VALUES (?, ?, 1, ?, ?)',
+            );
+            if ($planning === false) {
+                throw new RuntimeException('Não foi possível preparar equipe no cronograma.');
+            }
+            $planning->bind_param('iiii', $teamId, $order, $minimum, $maximum);
+            if (!$planning->execute()) {
+                $planning->close();
+                throw new RuntimeException('Não foi possível incluir equipe no cronograma.');
+            }
+            $planning->close();
+        }
+
+        return ['id_equipe' => $teamId, 'nome_equipe' => $name, 'ordem_planejada' => $order];
+    }
+
+    /** @return array<string,mixed>|null */
+    private function plannedModality(int $modalityId): ?array
+    {
+        if (!$this->planningAvailable() || !$this->teamPlanningAvailable()) {
+            return null;
+        }
+        return $this->one('SELECT min_inscritos_equipe, max_inscritos_equipe, equipes_planejadas FROM modalidade_planejamentos WHERE id_modalidade = ? LIMIT 1', 'i', [$modalityId]);
     }
 
     /** @param list<int> $params */
@@ -456,7 +697,18 @@ final class MysqliEquipeRepository implements EquipeRepository
         if ((int) $modality['categorias_id_categoria'] !== (int) $class['categorias_id_categoria']) {
             throw new RuntimeException('Modalidade e turma não pertencem à mesma categoria.');
         }
-        return ['max_equipes' => $modality['max_equipes'] === null ? null : (int) $modality['max_equipes']];
+        $maxTeams = $modality['max_equipes'] === null ? null : (int) $modality['max_equipes'];
+        if ($this->teamPlanningAvailable()) {
+            $planned = $this->one(
+                'SELECT equipes_planejadas FROM modalidade_planejamentos WHERE id_modalidade = ? LIMIT 1 FOR UPDATE',
+                'i',
+                [$modalityId],
+            );
+            if ($planned !== null) {
+                $maxTeams = (int) $planned['equipes_planejadas'];
+            }
+        }
+        return ['max_equipes' => $maxTeams];
     }
 
     private function hasStructuralDependents(int $teamId): bool

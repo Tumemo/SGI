@@ -109,9 +109,36 @@
         var globalListeners = [];
         var cleanups = [];
         var registrationBatch = 0;
+        var pendingReadyTasks = 0;
+        var readyNotificationQueued = false;
+
+        function scheduleReadyNotification() {
+            if (readyNotificationQueued) return;
+            readyNotificationQueued = true;
+            var enqueue = typeof global.queueMicrotask === 'function'
+                ? global.queueMicrotask.bind(global)
+                : function (callback) { Promise.resolve().then(callback); };
+            enqueue(function () {
+                readyNotificationQueued = false;
+                if (!scope.active || pendingReadyTasks > 0) return;
+                if (document.dispatchEvent && typeof global.CustomEvent === 'function') {
+                    document.dispatchEvent(new global.CustomEvent('sgi:page-ready'));
+                }
+            });
+        }
+
         var scope = {
             active: true,
             beginBatch: function () { registrationBatch += 1; },
+            trackReadyTask: function (result) {
+                pendingReadyTasks += 1;
+                function complete() {
+                    pendingReadyTasks = Math.max(0, pendingReadyTasks - 1);
+                    scheduleReadyNotification();
+                }
+                if (result && typeof result.then === 'function') Promise.resolve(result).then(complete, complete);
+                else complete();
+            },
             listen: function (target, type, callback, options) {
                 // Some controls only exist for a particular profile or layout.
                 if (target == null) return;
@@ -156,11 +183,13 @@
                 scope.active = true;
                 globalListeners.forEach(function (r) { r.target.addEventListener(r.type, r.callback, r.options); });
                 activeScope = scope;
+                scheduleReadyNotification();
             },
             deactivate: function () {
                 scope.active = false;
                 globalListeners.forEach(function (r) { r.target.removeEventListener(r.type, r.callback, r.options); });
                 cleanups.forEach(function (callback) { callback(); });
+                if (global.SGITour && typeof global.SGITour.destroy === 'function') global.SGITour.destroy();
                 if (global.SGI && typeof global.SGI.cancelDialogs === 'function') global.SGI.cancelDialogs();
             }
         };
@@ -170,7 +199,8 @@
         var scope = explicitScope || constructionScope;
         var invoke = function () {
             if (scope) scope.beginBatch();
-            callback();
+            var result = callback();
+            if (scope) scope.trackReadyTask(result);
         };
         if (global.__SGI_SPA__ && global.__SGI_SPA__.registrarInit) {
             global.__SGI_SPA__.registrarInit(invoke);

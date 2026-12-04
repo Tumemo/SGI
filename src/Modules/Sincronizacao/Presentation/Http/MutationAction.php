@@ -29,6 +29,11 @@ final class MutationAction
             if ($previous !== null) {
                 return Response::json($previous['payload'], $previous['status']);
             }
+            if ($request->header('X-SGI-Recovery') === '1') {
+                $encoded = $request->header('X-SGI-Recovery-Base');
+                $expected = $encoded === null ? null : json_decode((string) base64_decode($encoded, true), true, 32, JSON_THROW_ON_ERROR);
+                $this->store->guardRecovery($route, $request->rawBody(), is_array($expected) ? $expected : null);
+            }
             $response = $action();
             if ($response->status() < 400) {
                 $this->store->complete($route, $identity, $response->status(), json_decode($response->body(), true, 512, JSON_THROW_ON_ERROR));
@@ -36,7 +41,7 @@ final class MutationAction
             return $response;
         } catch (MutationConflict $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 409);
-        } catch (\InvalidArgumentException $exception) {
+        } catch (\InvalidArgumentException|\JsonException $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 400);
         } finally {
             $this->store->cancel();

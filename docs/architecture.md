@@ -90,6 +90,15 @@ ficam fora dessa lista e só recebem serviços, contratos e adaptadores de HTTP.
 - `StoragePaths` resolve uploads fora do código (`storage/uploads/*` por
   padrão) e aceita diretórios configuráveis por `SGI_*_DIR`.
 - O modo offline do mesário usa IDs temporários negativos e a fila IndexedDB. A casca atual precisa ser preparada antes da perda de conexão e não depende de Service Worker.
+- A preparação de telas/dados do mesário começa somente no botão **Importar dados para uso offline**. Após uma queda, o evento `online`, foco e visibilidade não consultam o servidor nem enviam a fila: **Reconectar ao servidor** verifica saúde e sessão; **Sincronizar agora** envia pendências em ação separada. Falhas mantêm o cliente offline e os registros no IndexedDB.
+
+`GET /api/v1/jogos` mantém a visão operacional usada pela agenda e pelo preparo
+offline; perfis de mesário recebem a edição ativa e o filtro operacional é
+imposto pelo servidor, mesmo que o cliente envie `operacional=0`. A consulta de
+histórico da tela de chaveamento usa `GET /api/v1/jogos?visao=chaveamento`:
+administrador e colaborador podem filtrar pela edição; mesário recebe somente a
+edição ativa. A visão histórica é de leitura, rejeita alunos e não altera as
+permissões das rotas de escrita.
 
 ## Regras para mudanças
 
@@ -120,6 +129,52 @@ modalidade aceita somente `1`/`"1"` (ativa) e `0`/`"0"` (inativa), conforme o
 ENUM existente no banco. Atualizações parciais aplicam as mesmas regras aos
 campos informados.
 
+## Cronograma planejado e inscrições
+
+A migration `001_cronograma_inscricoes.sql` mantém o estado do cronograma, as
+quantidades de equipes por modalidade, a ordem das equipes preparadas e o
+snapshot versionado de compromissos em tabelas auxiliares. A migration
+`002_cronograma_nos.sql` acrescenta a árvore determinística de nós, BYEs,
+dependências e o mapeamento de cada entrada para os nós alcançáveis. Execute
+`php bin/sgi.php migrate` antes de usar o fluxo planejado.
+
+As edições começam com inscrições fechadas e cronograma planejado. O administrador informa `equipes_planejadas`,
+limites do elenco e formato; a preparação cria entradas vazias por turma de
+forma idempotente. A rota `/api/v1/cronograma` permite consultar o estado,
+gerar uma prévia determinística, publicar uma revisão, revisar uma publicação,
+materializar um nó quando houver elenco e abrir ou encerrar as inscrições. A
+publicação exige cobertura das modalidades e equipes, intervalos válidos e
+ausência de conflitos no mesmo recurso ou percurso da equipe. A árvore publicada
+é a única origem dos jogos planejados e preserva a identidade dos nós.
+
+Com as migrações aplicadas, a criação da edição persiste também o planejamento
+das dez modalidades automáticas na mesma transação: uma equipe por turma para
+Futsal (5–10 inscritos), Queimada (10–20) e Vôlei (6–12), e duas entradas por
+turma para cada corrida (formato individual, exatamente um atleta). Os campos
+`max_equipes` e `max_inscrito_modalidade` acompanham, respectivamente, a
+quantidade por turma e o máximo por equipe/entrada. A criação preserva as 35
+equipes padrão; a preparação as incorpora e completa as 14 entradas individuais
+faltantes, totalizando 49 nas sete turmas padrão. A configuração inicial não
+reescreve edições existentes. A compatibilidade com o baseline sem as tabelas
+de planejamento é mantida; esse baseline precisa receber as migrações antes
+de usar o cronograma.
+
+Durante a inscrição, o servidor compara compromissos confirmados e
+condicionais de todas as modalidades escolhidas. Sobreposição recusa o lote na
+transação; categorias diferentes não formam disputas, mas continuam
+compartilhando locais e seus conflitos físicos.
+
+Uma revisão fecha as inscrições, avança a versão e mantém o snapshot anterior
+para auditoria. Ao gerar a nova proposta, a publicação suspensa deixa de ocupar
+seus próprios horários; reservas independentes e jogos já materializados
+continuam bloqueando conflitos. O mesmo painel permite revisar e republicar
+mais de uma vez antes da liberação. Depois dela, o servidor recusa nova revisão
+e não permite reabrir inscrições. O estado informa ao preparo do mesário que
+uma nova preparação é necessária; a fila IndexedDB existente não é limpa nem
+reescrita. A abertura fria offline continua fora do contrato: resultados já
+enfileirados permanecem intactos e a revisão só pode ser reconhecida após
+reconexão.
+
 ## Assets e ciclo de vida offline
 
 O build copia fontes e dependências fixadas no lockfile para `public/assets`, inclui licenças e gera um manifesto de checksums. URLs emitidas por `Assets` têm versão derivada do conteúdo.
@@ -131,6 +186,8 @@ O modal de ocorrência cancela fechamentos atrasados quando uma nova edição co
 ## Migrações e sincronização
 
 O gerenciamento de chaveamento usa `ChaveamentoController` e `ChaveamentoService`, com persistência por `ChaveamentoManagement` no endpoint versionado `/api/v1/chaveamentos`. A criação coletiva continua restrita a administrador/colaborador; o mesário registra resultados individuais somente na edição ativa. A criação de jogos e os avanços automáticos são confirmados na mesma transação.
+
+Vitória por W.O. usa `POST /api/v1/resultados` com `resultados` contendo exatamente as equipes participantes, cada uma com `gols: 0`, e `vencedor_wo_id` apontando para a vencedora. O serviço recusa placar ou pontos individuais ativos, registra `jogos.vencedor_wo_equipe_id`, conclui o jogo e avança a chave na mesma transação. O campo é independente de `exige_vinculo_ponto`: jogos comuns continuam exigindo pontos vinculados. A final por W.O. credita somente o 1º lugar; o 2º fica sem crédito ativo. Uma derrota por W.O. na semifinal não gera 3º lugar para a equipe desclassificada, e o pódio manual não pode requalificá-la. A fila offline preserva o mesmo payload para reenvio idempotente.
 
 O agendamento manual, a edição de horário/local e a confirmação de blocos compartilham a trava da linha do local, adquirida em ordem crescente quando há mais de um local. Operações no mesmo local serializam durante a validação e gravação; depois da trava, o repositório reconsulta jogos e reservas conflitantes com leitura atual dentro da transação. Conflitos continuam usando o intervalo de troca de dez minutos, enquanto outros locais, datas e faixas não conflitantes permanecem válidos.
 
@@ -163,3 +220,38 @@ recusa execução sem o runtime de banco em container.
 O CI executa qualidade apenas em PHP 8.4. Integração, navegador e comparação visual usam PHP 8.4 e MariaDB 10.11; o contrato visual usa as referências Linux. MySQL 8.4 e PHP 8.2 podem ser selecionados nos executores locais, mas não fazem parte da validação do CI.
 
 O procedimento reproduzível está em [testes](testing.md). Não há exceção de CSRF baseada em `SGI_APP_ENV=test`.
+
+## Recuperação de pendências offline
+
+O pacote de recuperação v2 preserva a identidade HTTP de cada operação e liga
+edições e anulações à chave estável da criação. O ID numérico de `mutation_queue`
+continua exclusivo do IndexedDB de cada navegador. O corpo efetivamente enviado
+é preservado em `dispatchBody` para repetir os mesmos bytes após uma resposta
+perdida. O arquivo contém somente cabeçalhos permitidos e contexto de recuperação.
+
+`POST /api/v1/sincronizacao/recibo` consulta uma confirmação transacional usando
+rota, identidade, operador autenticado e corpo original. A consulta exige CSRF e
+acesso à edição. Ela não executa a operação. Uma operação sem recibo segue pelo
+endpoint de negócio existente, com todas as validações. A recuperação de uma
+edição compara os campos anteriores disponíveis sob lock SQL. Ausência de estado
+anterior ou divergência permanece como conflito. Resultados encerrados somente
+retornam a confirmação anterior da mesma chave, sem nova retificação pela recuperação.
+
+A importação valida o lote antes da escrita, confere conflitos novamente dentro
+da transação IndexedDB e compartilha a reserva entre abas com o sincronizador.
+Estados de confirmação contidos no arquivo não substituem o recibo do servidor.
+Dependências circulares, ausentes e arquivos v1 que perderam a identidade do pai
+permanecem exportáveis para revisão. A ordenação considera criações e fases do
+mata-mata. Recusas locais permitem processar ramos independentes. Falhas de rede,
+sessão ou reserva interrompem o envio.
+
+Rascunhos pendentes de jogos, partidas, pontos e ocorrências acompanham o pacote.
+O original importado fica preservado no cache de recuperação na mesma transação
+da fila. A restauração adiciona somente referências locais ausentes. Colisões
+exigem revisão e mantêm o backup. Operações importadas não aplicam uma projeção
+pelo ID numérico do dispositivo de origem sobre dados do destino. Após confirmar
+os envios, prepare novamente os dados do mesário para carregar a visão do servidor.
+
+A reversão deve preservar os bancos IndexedDB e os recibos SQL. Este protocolo não
+altera a versão dos bancos locais nem exige migração SQL. Um bundle anterior não
+entende arquivos v2, portanto mantenha o leitor v2 disponível durante a reversão.

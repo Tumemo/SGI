@@ -33,11 +33,26 @@ final class JogoController
             }
             try {
                 $filters = $request->allQuery();
-                if ((int) ($_SESSION['nivel'] ?? -1) === 2) {
+                $nivel = (int) ($_SESSION['nivel'] ?? -1);
+                $visao = $filters['visao'] ?? '';
+                if (!is_string($visao)) {
+                    return Response::json(['success' => false, 'message' => 'Visão de jogos inválida.'], 400);
+                }
+                if ($visao !== '' && $visao !== 'chaveamento') {
+                    return Response::json(['success' => false, 'message' => 'Visão de jogos inválida.'], 400);
+                }
+                unset($filters['visao']);
+                if ($visao === 'chaveamento') {
+                    unset($filters['operacional']);
+                }
+                if ($visao === 'chaveamento' && $nivel === 3) {
+                    return Response::json(['success' => false, 'message' => 'Alunos não podem consultar este histórico.'], 403);
+                }
+                if ($nivel === 2) {
                     if (($denied = $this->access->authorize()) !== null) {
                         return $denied;
                     }
-                    $filters['operacional'] = 1;
+                    $filters['operacional'] = $visao === 'chaveamento' ? 0 : 1;
                     $filters['id_interclasse'] = (int) ($this->access->context()->edicaoAtivaId ?? 0);
                 }
                 return Response::json($this->queries->list($filters));
@@ -79,7 +94,18 @@ final class JogoController
                 if ((int) ($_SESSION['nivel'] ?? -1) === 2 && $this->isScheduleMutation($data)) {
                     return Response::json(['success' => false, 'message' => 'Mesários não podem alterar a programação dos jogos.'], 403);
                 }
-                return Response::json(['success' => true, 'offline' => true, 'message' => 'Jogo temporário offline registrado.']);
+                try {
+                    $context = $data['_contexto_offline'] ?? [];
+                    if (!is_array($context)) {
+                        throw new \InvalidArgumentException('Contexto do jogo temporário inválido.');
+                    }
+                    $id = $this->queries->resolveTemporary($context) ?? 0;
+                    if ($id === 0) {
+                        return Response::json(['success' => false, 'message' => 'O jogo temporário aguarda materialização. A operação foi preservada.'], 409);
+                    }
+                } catch (\InvalidArgumentException $exception) {
+                    return Response::json(['success' => false, 'message' => $exception->getMessage()], 422);
+                }
             }
             if ($id <= 0) {
                 return Response::json(['success' => false, 'message' => 'O ID do jogo é obrigatório.'], 400);
@@ -104,6 +130,7 @@ final class JogoController
                         return Response::json(array_merge([
                             'success' => true,
                             'message' => 'Jogo atualizado com sucesso!',
+                            'id_jogo' => $id,
                         ], $this->cronometro->response($result)));
                     });
                 }

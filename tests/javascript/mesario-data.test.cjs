@@ -21,6 +21,18 @@ test('rotas v1 preservam cadastros e projetam o encerramento com placar offline'
     assert.deepEqual(Array.from(await layer.read('partidas'), p => p.resultado_partida), [2, 1]);
 });
 
+test('estado do cronograma offline conserva a revisão e sinaliza obsolescência ao reconectar', async () => {
+    const layer = await carregarDataLayer();
+    const url = 'https://sgi.test/api/v1/cronograma?id_interclasse=17';
+    await layer.capture(url, JSON.stringify({ success: true, id_interclasse: 17, cronograma_versao: 4, versao_publicada: 4, operacao_liberada: 1 }));
+    await layer.capture(url, JSON.stringify({ success: true, id_interclasse: 17, cronograma_versao: 5, versao_publicada: 5, operacao_liberada: 0 }));
+    assert.equal((await layer.read('cronograma'))[0].cronograma_versao, 5);
+    assert.equal(layer.__eventos.length, 1);
+    assert.equal(layer.__eventos[0].detail.anterior, 4);
+    assert.equal(layer.__eventos[0].detail.atual, 5);
+    assert.equal(layer.__eventos[0].detail.id_interclasse, '17');
+});
+
 test('ponto offline incrementa a partida e a anulação preserva o histórico do atleta', async () => {
     const layer = await carregarDataLayer();
     await layer.capture('https://sgi.test/api/v1/pontos?acao=atletas&id_jogo=7&id_equipe=1', JSON.stringify({
@@ -107,10 +119,10 @@ function criarIndexedDbFake() {
             return {};
         },
         transaction(nome) {
-            const dados = stores.get(nome);
             const tx = { oncomplete: null, onerror: null };
             const concluir = () => setTimeout(() => tx.oncomplete && tx.oncomplete(), 0);
-            tx.objectStore = function () {
+            tx.objectStore = function (storeName) {
+                    const dados = stores.get(storeName || nome);
                     return {
                         put(valor) {
                             const request = {};
@@ -127,6 +139,7 @@ function criarIndexedDbFake() {
                             setTimeout(() => {
                                 request.result = dados.get(chave);
                                 if (request.onsuccess) request.onsuccess();
+                                concluir();
                             }, 0);
                             return request;
                         },
@@ -135,6 +148,7 @@ function criarIndexedDbFake() {
                             setTimeout(() => {
                                 request.result = [...dados.values()];
                                 if (request.onsuccess) request.onsuccess();
+                                concluir();
                             }, 0);
                             return request;
                         },
@@ -166,9 +180,11 @@ function criarIndexedDbFake() {
 }
 
 async function carregarDataLayer() {
-    const window = { SGI_CACHE_KEY: 't11-test' };
+    const eventos = [];
+    const window = { SGI_CACHE_KEY: 't11-test', dispatchEvent: (event) => eventos.push(event) };
     const context = {
         window,
+        CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init.detail; } },
         indexedDB: criarIndexedDbFake(),
         URL,
         Response,
@@ -203,6 +219,7 @@ async function carregarDataLayer() {
         turmas_id_turma: 3,
         descricao_ocorrencia_turma: 'Turma certa',
     });
+    window.SGIDataLayer.__eventos = eventos;
     return window.SGIDataLayer;
 }
 
@@ -421,4 +438,23 @@ test('localGet para acao=listar_atletas preserva atletas com ocorrencias pendent
     assert.ok(idsDisponiveis.includes(53), 'aluno sem ocorrência deve continuar disponível');
     assert.ok(!idsDisponiveis.includes(52), 'aluno com cartão vermelho no mesmo jogo deve ser excluído');
     assert.ok(!idsDisponiveis.includes(54), 'aluno suspenso deve ser excluído');
+});
+
+test('repetir projeção de ponto não incrementa novamente o placar', async () => {
+    const layer = await carregarDataLayer();
+    await layer.upsert('partidas', 501, { id_partida: 501, resultado_partida: 0 });
+    const item = { id: 600, method: 'POST', url: 'https://sgi.test/api/v1/pontos', body: JSON.stringify({ id_partida: 501, jogos_id_jogo: 20, chave_jogada: 'projection-repeat-600' }) };
+    await layer.onQueued(item);
+    await layer.onQueued(item);
+    assert.equal((await layer.read('partidas'))[0].resultado_partida, 1);
+    assert.equal((await layer.read('pontos')).length, 1);
+});
+
+test('recibo de resultado restaura estado encerrado após replay de cronômetro', async () => {
+    const layer = await carregarDataLayer();
+    await layer.upsert('jogos', 7, { id_jogo: 7, status_jogo: 'Iniciado', _pendente: true });
+    await layer.onSynced({ id: 900, method: 'POST', url: 'https://sgi.test/api/v1/resultados', body: '{"id_jogo":7,"resultados":[]}' }, '{"success":true,"id_jogo":7}');
+    const game = (await layer.read('jogos'))[0];
+    assert.equal(game.status_jogo, 'Concluido');
+    assert.equal(game._pendente, false);
 });

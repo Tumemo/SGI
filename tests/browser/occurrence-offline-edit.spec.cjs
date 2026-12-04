@@ -1,5 +1,9 @@
-const { test, expect, request: requestFactory } = require('./fixtures.cjs');
-const { agendarBloco, trocarSenhaInicial } = require('./agenda-helper.cjs');
+const { test, expect } = require('./fixtures.cjs');
+const {
+    buscarPrimeiroJogoPlanejado,
+    garantirCronogramaPublicado,
+    garantirOperacaoLiberada,
+} = require('./cronograma-fixture-helper.cjs');
 
 async function jsonOrThrow(response, label) {
     if (!response.ok()) throw new Error(`${label}: HTTP ${response.status()} ${await response.text()}`);
@@ -19,86 +23,40 @@ async function criarFixture(request) {
     );
     const edicao = edicoes.find((item) => String(item.status_interclasse) === '1');
     if (!edicao) throw new Error('Nenhuma edição ativa disponível.');
-    const idInterclasse = Number(edicao.id_interclasse);
+    let idInterclasse = Number(edicao.id_interclasse);
+    const cronograma = await garantirCronogramaPublicado(request, idInterclasse);
+    idInterclasse = Number(cronograma.id_interclasse || idInterclasse);
     const [equipes, modalidades] = await Promise.all([
         request.get(api(`api/v1/equipes?id_interclasse=${idInterclasse}`)).then((response) => jsonOrThrow(response, 'equipes')),
         request.get(api(`api/v1/modalidades?id_interclasse=${idInterclasse}`)).then((response) => jsonOrThrow(response, 'modalidades')),
     ]);
+    await garantirOperacaoLiberada(request, idInterclasse);
+    const modalidadesColetivas = modalidades.filter((item) =>
+        String(item.status_modalidade) === '1' &&
+        String(item.nome_tipo_modalidade || '').toLowerCase().includes('mata')
+    );
+    if (modalidadesColetivas.length === 0) throw new Error('Nenhuma modalidade mata-mata disponível.');
+    const planejado = await buscarPrimeiroJogoPlanejado(request, modalidadesColetivas);
     const modalidade = modalidades.find((item) =>
-        String(item.nome_tipo_modalidade || '').toLowerCase().includes('mata') &&
-        String(item.nome_modalidade || '').toLowerCase().includes('futsal')
+        Number(item.id_modalidade) === Number(planejado.jogo.modalidades_id_modalidade)
     );
-    if (!modalidade) throw new Error('Nenhuma modalidade futsal mata-mata disponível.');
-    const equipesDaModalidade = equipes.filter((item) => String(item.modalidades_id_modalidade) === String(modalidade.id_modalidade));
+    const equipesDaModalidade = equipes.filter((item) =>
+        String(item.modalidades_id_modalidade) === String(modalidade?.id_modalidade)
+    );
     if (equipesDaModalidade.length < 2) throw new Error('O fixture precisa de duas equipes.');
-
-    const nomeJogo = `T11 Occurrence ${Date.now()}`;
-    await jsonOrThrow(await request.post(api('api/v1/sincronizacao/chaveamento'), {
-        data: {
-            id_modalidade: Number(modalidade.id_modalidade),
-            tipo_modalidade: 'mata_mata',
-            jogos: [{
-                nome_jogo: nomeJogo,
-                status_jogo: 'Agendado',
-                partidas: [
-                    { id_equipe: Number(equipesDaModalidade[0].id_equipe), resultado: 0 },
-                    { id_equipe: Number(equipesDaModalidade[1].id_equipe), resultado: 0 },
-                ],
-            }],
-        },
-    }), 'criação do jogo');
-    const jogos = await jsonOrThrow(
-        await request.get(api(`api/v1/jogos?id_modalidade=${Number(modalidade.id_modalidade)}`)),
-        'consulta do jogo',
+    const jogoAgendado = planejado.jogo;
+    const idJogo = Number(jogoAgendado.id_jogo);
+    const equipeDoJogo = equipesDaModalidade.find((item) =>
+        Number(item.id_equipe) === Number(planejado.partidas[0].equipes_id_equipe)
     );
-    const jogo = jogos.find((item) => String(item.nome_jogo) === nomeJogo);
-    if (!jogo) throw new Error('Jogo criado não retornado pela API.');
-    const idJogo = Number(jogo.id_jogo);
-    await agendarBloco(request, {
-        idInterclasse,
-        idModalidade: Number(modalidade.id_modalidade),
-        jogos: [{ id_jogo: idJogo }],
-        label: 'T11-occurrence',
-    });
-    const jogosAgendados = await jsonOrThrow(
-        await request.get(api(`api/v1/jogos?id_modalidade=${Number(modalidade.id_modalidade)}`)),
-        'consulta do jogo agendado',
-    );
-    const jogoAgendado = jogosAgendados.find((item) => Number(item.id_jogo) === idJogo);
-    if (!jogoAgendado || !jogoAgendado.data_jogo) throw new Error('O jogo agendado não possui data persistida.');
-    const turma = Number(equipesDaModalidade[0].turmas_id_turma);
-    const matriculaAtleta = `91${Date.now()}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`;
-    const aluno = await jsonOrThrow(await request.post(api('api/v1/usuarios?acao=criar_aluno'), {
-        data: {
-            nome_usuario: 'Atleta T11 Ocorrência',
-            matricula_usuario: matriculaAtleta,
-            genero_usuario: 'MASC',
-            data_nasc_usuario: '2008-01-01',
-            turmas_id_turma: turma,
-        },
-    }), 'criação do atleta fixture');
-    if (aluno.status !== 'sucesso') throw new Error(`criação do atleta fixture: ${aluno.mensagem || JSON.stringify(aluno)}`);
-    const senhaAtleta = String(aluno.senha_temporaria || '');
-    if (senhaAtleta === '') throw new Error('A API não retornou a senha temporária do atleta fixture.');
-    const alunoApi = await requestFactory.newContext({ baseURL: base });
-    try {
-        await jsonOrThrow(await alunoApi.post(api('api/v1/login'), {
-            data: { matricula: matriculaAtleta, senha: senhaAtleta },
-        }), 'login do atleta fixture');
-        await trocarSenhaInicial(alunoApi, api('api/v1/senha'));
-        await jsonOrThrow(await alunoApi.post(api('api/v1/termos'), { data: {} }), 'aceite dos termos do atleta fixture');
-        await jsonOrThrow(await alunoApi.post(api('api/v1/inscricoes'), {
-            data: { id_interclasse: idInterclasse, id_equipes: [Number(equipesDaModalidade[0].id_equipe)] },
-        }), 'inscrição do atleta fixture');
-    } finally {
-        await alunoApi.dispose();
-    }
+    if (!equipeDoJogo) throw new Error('O jogo planejado possui equipe fora da modalidade do fixture.');
+    const turma = Number(equipeDoJogo.turmas_id_turma);
     const atletas = await jsonOrThrow(
         await request.get(api(`api/v1/ocorrencias?acao=listar_atletas&id_jogo=${idJogo}&id_turma=${turma}`)),
         'atletas do jogo',
     );
-    const atleta = atletas.atletas && (atletas.atletas.find((item) => String(item.matricula_usuario) === matriculaAtleta) || atletas.atletas[0]);
-    if (!atleta) throw new Error(`O fixture não encontrou o atleta inscrito no jogo: ${JSON.stringify({ aluno, atletas })}`);
+    const atleta = atletas.atletas && atletas.atletas[0];
+    if (!atleta) throw new Error(`O fixture não encontrou um atleta para o jogo planejado: ${JSON.stringify(atletas)}`);
     const dataOcorrencia = String(jogoAgendado.data_jogo);
     const criarOcorrencia = (descricao, data) => request.post(api('api/v1/ocorrencias'), {
         data: {
@@ -155,6 +113,8 @@ test('busca por ID, abre a segunda ocorrência e edita a mesma ocorrência offli
 
         await context.setOffline(false);
         await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+        await page.locator('.sgi-offline-banner-reconnect').click();
+        await page.locator('.sgi-offline-banner-btn').click();
         await expect.poll(() => page.evaluate(() => window.SGIOffline.getState()), { timeout: 30_000 })
             .toMatchObject({ pending: 0 });
 
@@ -212,6 +172,8 @@ test('busca por ID, abre a segunda ocorrência e edita a mesma ocorrência offli
         expect(edicaoTemporaria.dependsOn.tempId).toBe(temporaria);
 
         await context.setOffline(false);
+        await page.locator('.sgi-offline-banner-reconnect').click();
+        await page.locator('.sgi-offline-banner-btn').click();
         await expect.poll(() => page.evaluate(() => window.SGIOffline.getState()), { timeout: 30_000 })
             .toMatchObject({ pending: 0 });
         const temporariasServidor = await page.evaluate(async (id) => {
@@ -241,4 +203,91 @@ test('busca por ID, abre a segunda ocorrência e edita a mesma ocorrência offli
         expect(filtrosStatus.ativa).toHaveLength(0);
         expect(filtrosStatus.inativa).toHaveLength(1);
     });
+});
+
+test('recupera em outro dispositivo após perda da resposta persistida e repete sem duplicação', async ({ browser, request }) => {
+    const fixture = await criarFixture(request);
+    const sourceContext = await browser.newContext();
+    const targetContext = await browser.newContext();
+    const base = process.env.SGI_BASE_URL || 'http://localhost/SGI/';
+    async function authenticate(context) {
+        await context.addInitScript(() => {
+            new MutationObserver(() => {
+                const root = document.querySelector('dialog.sgi-tour-root[open]');
+                const button = root && (root.querySelector('.sgi-tour-cancel:not([hidden])') || root.querySelector('.sgi-tour-finish'));
+                if (button) button.click();
+            }).observe(document, { childList: true, subtree: true });
+        });
+        const page = await context.newPage();
+        await page.goto(new URL('login', base).href);
+        await page.locator('#form_desktop .ipt-matricula').fill('mesario');
+        await page.locator('#form_desktop .ipt-senha').fill('123');
+        await page.locator('#form_desktop button[type="submit"]').click();
+        await page.waitForURL(/\/painel\?id=\d+/);
+        await page.waitForFunction(() => !!window.SGIOffline);
+        return page;
+    }
+    try {
+        const source = await authenticate(sourceContext);
+        await source.locator('#sgi-importar-dependencias').click();
+        await expect(source.locator('#sgi-offline-ok')).toContainText('Pronto para uso offline', { timeout: 60000 });
+        await jsonOrThrow(await request.put(new URL('api/v1/jogos', base).href, { data: { id_jogo: fixture.idJogo, status_jogo: 'Iniciado', duracao_jogo: 1200, tempo_restante_jogo: 1200 } }), 'início do jogo recuperado');
+        await sourceContext.setOffline(true);
+        const parts = await jsonOrThrow(await request.get(new URL('api/v1/partidas?id_jogo=' + fixture.idJogo, base).href), 'partidas da recuperação');
+        const part = parts[0];
+        fixture.point = { jogos_id_jogo: fixture.idJogo, id_partida: part.id_partida, equipes_id_equipe: part.equipes_id_equipe, usuarios_id_usuario: fixture.idAtleta, chave_jogada: 'recovery-e2e-' + Date.now() };
+        const original = await source.evaluate(async data => {
+            const response = await fetch('/api/v1/ocorrencias', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ titulo_ocorrencia: 'Amarelo', descricao_ocorrencia: 'recuperação entre dispositivos', data_ocorrencia: data.dataOcorrencia, usuarios_id_usuario: data.idAtleta, id_jogo: data.idJogo, id_turma: data.idTurma, penalidade: 2 })
+            });
+            const local = await response.json();
+            await fetch('/api/v1/ocorrencias', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_ocorrencia: 'temp_' + local.mutation_id, descricao_ocorrencia: 'recuperação editada entre dispositivos' }) });
+            const pointResponse = await fetch('/api/v1/pontos', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data.point) });
+            const point = await pointResponse.json();
+            await fetch('/api/v1/pontos', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_ponto: 'temp_' + point.mutation_id }) });
+            return SGIOffline.getPendingList();
+        }, fixture);
+        await sourceContext.setOffline(false);
+        let lost = false;
+        await source.route('**/api/v1/ocorrencias', async route => {
+            if (!lost && route.request().method() === 'POST') {
+                lost = true;
+                const response = await route.fetch();
+                expect(response.ok()).toBe(true);
+                await route.abort('connectionfailed');
+            } else await route.continue();
+        });
+        await source.evaluate(() => SGIOffline.reconnect());
+        await source.evaluate(() => SGIOffline.syncNow());
+        expect(lost).toBe(true);
+        const exported = await source.evaluate(() => SGIOffline.exportPending());
+        const target = await authenticate(targetContext);
+        await expect(target.locator('#sgi-importar-pendencias')).toBeVisible();
+        await target.evaluate(async () => {
+            const db = await new Promise((resolve, reject) => { const request = indexedDB.open('sgi_offline'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+            await new Promise((resolve, reject) => { const tx = db.transaction('mutation_queue', 'readwrite'); const store = tx.objectStore('mutation_queue'); const add = store.add({ id: 1000, session: 'other' }); add.onsuccess = () => store.delete(1000); tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+            db.close();
+        });
+        const result = await target.evaluate(async payload => {
+            const preview = await SGIOffline.previewPending(JSON.stringify(payload));
+            await SGIOffline.importPending(JSON.stringify(payload));
+            const before = await SGIOffline.getPendingList();
+            const synced = await SGIOffline.syncNow();
+            return { preview, before, synced };
+        }, exported);
+        expect(result.before[0].id).toBeGreaterThan(original[0].id);
+        expect(result.synced.pending).toBe(0);
+        const read = async () => jsonOrThrow(await request.get(new URL('api/v1/ocorrencias?id_jogo=' + fixture.idJogo, base).href), 'ocorrências persistidas');
+        const rows = (await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'));
+        expect(rows).toHaveLength(1);
+        expect(Number(rows[0].penalidade)).toBe(2);
+        const points = await jsonOrThrow(await request.get(new URL('api/v1/pontos?id_jogo=' + fixture.idJogo, base).href), 'pontos recuperados');
+        const recoveredPoints = points.pontos.filter(point => point.chave_jogada === fixture.point.chave_jogada);
+        expect(recoveredPoints).toHaveLength(1);
+        expect(recoveredPoints[0].status_artilheiro).toBe('anulado');
+        expect(Number(recoveredPoints[0].conta_no_placar)).toBe(0);
+        await target.evaluate(async payload => { await SGIOffline.importPending(JSON.stringify(payload)); await SGIOffline.syncNow(); }, exported);
+        expect((await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'))).toEqual(rows);
+    } finally { await sourceContext.close(); await targetContext.close(); }
 });
