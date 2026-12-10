@@ -55,15 +55,20 @@ async function prepararAluno(request) {
 
 async function ensureStudentReady(page, student) {
     await login(page, student.matricula, student.senha);
-    await page.waitForURL(/\/aluno\/trocar-senha/, { timeout: 15_000 });
+    await page.waitForURL(/\/aluno\/trocar-senha/, { timeout: 15_000, waitUntil: 'domcontentloaded' });
     const newPassword = 'E04Aluno#2026';
     await page.locator('#novaSenhaPrimeiroAcesso').fill(newPassword);
     await page.locator('#confirmarSenhaPrimeiroAcesso').fill(newPassword);
-    await page.locator('#btnSalvarSenhaPrimeiroAcesso').click();
-    await page.waitForURL(/\/aluno\/termos/, { timeout: 15_000 });
+    const [termsStatus] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === 'GET'
+            && new URL(response.url()).pathname.endsWith('/api/v1/termos'), { timeout: 15_000 }),
+        page.locator('#btnSalvarSenhaPrimeiroAcesso').click(),
+    ]);
+    expect(termsStatus.ok()).toBe(true);
+    await expect(page).toHaveURL(/\/aluno\/termos/);
     student.senha = newPassword;
     await page.locator('#btnAceitarTermos').click();
-    await page.waitForURL(/\/aluno\/inicio/, { timeout: 15_000 });
+    await page.waitForURL(/\/aluno\/inicio/, { timeout: 15_000, waitUntil: 'domcontentloaded' });
 }
 
 async function assertProfilePasswordToggle(page) {

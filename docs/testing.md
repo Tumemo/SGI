@@ -198,15 +198,24 @@ e não contam como S08 integrado da mesma edição.
 
 ### Regressões da recuperação de pendências
 
-`offline-queue-regression.spec.cjs` cobre transferência para IndexedDB independente
-com IDs diferentes, rejeição transacional de lote inválido, divergência de conteúdo
-sob a mesma chave, ciclos, dependências ausentes, v1 sem pai recuperável e respostas
-provisórias que devem permanecer na fila. Esses cenários usam HTTP controlado e
-IndexedDB real. O cenário adicional em `occurrence-offline-edit.spec.cjs` usa dois
-contextos Chromium autenticados, persistência HTTP real, perda induzida da resposta
-após a gravação e reimportação do arquivo. A integração de placar confere o endpoint
-de recibos, autenticação, CSRF e isolamento por operador. `AtomicMutationTest`
-confere o recibo persistido sem executar novamente a operação.
+`offline-queue-regression.spec.cjs` usa HTTP controlado e IndexedDB real para conferir
+o arquivo portátil baixado perto do limite de tamanho, o envio de uma cadeia em uma
+requisição, a preservação da fila em caso de recusa e respostas provisórias.
+`occurrence-offline-edit.spec.cjs` usa dois contextos Chromium autenticados, persistência
+HTTP real e perda induzida da resposta após a gravação. Ele verifica o bloqueio do
+arquivo no destino e o reenvio da fila no dispositivo de origem.
+`OfflineRecoveryBatchTest` cobre aceitação de arquivos legados, escopo de edição,
+CSRF, bloqueio por execução na categoria, rollback e reimportação pelos recibos.
+
+Para investigar os cenários de perfil e recuperação no Chromium, o executor Linux/macOS
+aceita um filtro de arquivos do Playwright. O comando roda a integração para preparar
+o banco descartável e grava somente os resultados dos specs selecionados no navegador.
+
+```sh
+sh tools/test-docker.sh --database mariadb --skip-quality --browser-spec 'e04-profile-accessibility|occurrence-offline-edit'
+```
+
+O filtro é para diagnóstico. Para validar publicação, execute o perfil completo.
 
 ### Testes focais da edição do rascunho
 

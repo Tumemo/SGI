@@ -10,6 +10,7 @@ include_visual=0
 skip_browser=0
 simulation_only=0
 draft_only=0
+browser_spec=
 keep=0
 
 while [ "$#" -gt 0 ]; do
@@ -34,6 +35,10 @@ while [ "$#" -gt 0 ]; do
             skip_browser=1
             shift
             ;;
+        --browser-spec)
+            browser_spec=${2:?Informe o filtro de arquivos do Playwright.}
+            shift 2
+            ;;
         --simulation-only)
             simulation_only=1
             shift
@@ -56,6 +61,10 @@ done
 
 if [ "$draft_only" -eq 1 ] && { [ "$simulation_only" -eq 1 ] || [ "$skip_browser" -eq 1 ] || [ "$include_visual" -eq 1 ]; }; then
     echo 'O perfil --cronograma-rascunho executa somente os testes focais unitários, HTTP e de navegador.' >&2
+    exit 2
+fi
+if [ -n "$browser_spec" ] && { [ "$draft_only" -eq 1 ] || [ "$simulation_only" -eq 1 ] || [ "$skip_browser" -eq 1 ] || [ "$include_visual" -eq 1 ]; }; then
+    echo 'O filtro --browser-spec é para uma execução focal dos testes de navegador após a integração.' >&2
     exit 2
 fi
 
@@ -156,9 +165,9 @@ write_manifest() {
     fi
     integration_scenario_filter=false
     if [ -n "${SGI_TEST_INTEGRATION_SCENARIO:-}" ]; then integration_scenario_filter=true; fi
-    printf '{"schema_version":1,"run_id":"%s","runner":"docker-compose-shell","database":"%s","database_image":"%s","php_version":"%s","revision":"%s","working_tree_dirty":%s,"started_at_utc":"%s","finished_at_utc":"%s","duration_seconds":%s,"exit_code":%s,"selection":{"draft_only":%s,"quality":%s,"integration":%s,"integration_scenario_filter":%s,"simulation_only":%s,"simulation_portal_browser":%s,"browser":%s,"visual":%s,"environment_kept":%s},"integration_timings_json":"%s/integration-timings.json","simulation_integration_timings_json":"%s/simulation-integration-timings.json","playwright_json":%s,"steps":%s}\n' \
+    printf '{"schema_version":1,"run_id":"%s","runner":"docker-compose-shell","database":"%s","database_image":"%s","php_version":"%s","revision":"%s","working_tree_dirty":%s,"started_at_utc":"%s","finished_at_utc":"%s","duration_seconds":%s,"exit_code":%s,"selection":{"draft_only":%s,"quality":%s,"integration":%s,"integration_scenario_filter":%s,"simulation_only":%s,"simulation_portal_browser":%s,"browser":%s,"browser_spec_filter":%s,"visual":%s,"environment_kept":%s},"integration_timings_json":"%s/integration-timings.json","simulation_integration_timings_json":"%s/simulation-integration-timings.json","playwright_json":%s,"steps":%s}\n' \
         "$run_id" "$database" "$database_image" "$php_version" "$revision" "$dirty" "$run_started_at" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$duration" "$manifest_status" \
-        "$([ "$draft_only" -eq 1 ] && echo true || echo false)" "$([ "$skip_quality" -eq 0 ] && echo true || echo false)" "$([ "$simulation_only" -eq 0 ] && echo true || echo false)" "$integration_scenario_filter" "$([ "$simulation_only" -eq 1 ] && echo true || echo false)" "$([ "$draft_only" -eq 0 ] && [ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$include_visual" -eq 1 ] && echo true || echo false)" "$([ "$keep" -eq 1 ] && echo true || echo false)" \
+        "$([ "$draft_only" -eq 1 ] && echo true || echo false)" "$([ "$skip_quality" -eq 0 ] && echo true || echo false)" "$([ "$simulation_only" -eq 0 ] && echo true || echo false)" "$integration_scenario_filter" "$([ "$simulation_only" -eq 1 ] && echo true || echo false)" "$([ "$draft_only" -eq 0 ] && [ "$skip_browser" -eq 0 ] && [ -z "$browser_spec" ] && echo true || echo false)" "$([ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ -n "$browser_spec" ] && echo true || echo false)" "$([ "$include_visual" -eq 1 ] && echo true || echo false)" "$([ "$keep" -eq 1 ] && echo true || echo false)" \
         "$results_directory" "$results_directory" "$reports_json" "$steps_json" \
         > "$results_directory/run-manifest.json"
 }
@@ -217,6 +226,10 @@ if [ "$simulation_only" -eq 0 ] && { [ "$skip_browser" -eq 0 ] || [ "$include_vi
 fi
 
 if [ "$simulation_only" -eq 0 ] && [ "$skip_browser" -eq 0 ]; then
+    if [ -n "$browser_spec" ]; then
+        run_step 'browser focal' compose run --rm --no-deps browser node tests/browser/node_modules/@playwright/test/cli.js test --config=tests/browser/playwright.config.cjs "$browser_spec"
+        exit 0
+    fi
     run_step 'browser' compose run --rm --no-deps browser
 fi
 
