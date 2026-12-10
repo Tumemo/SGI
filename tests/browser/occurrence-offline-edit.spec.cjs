@@ -205,7 +205,7 @@ test('busca por ID, abre a segunda ocorrência e edita a mesma ocorrência offli
     });
 });
 
-test('recupera em outro dispositivo após perda da resposta persistida e repete sem duplicação', async ({ browser, request }) => {
+test('arquivo exportado após perda da resposta é bloqueado no destino e a fila de origem continua recuperável', async ({ browser, request }) => {
     const fixture = await criarFixture(request);
     const sourceContext = await browser.newContext();
     const targetContext = await browser.newContext();
@@ -261,23 +261,23 @@ test('recupera em outro dispositivo após perda da resposta persistida e repete 
         await source.evaluate(() => SGIOffline.reconnect());
         await source.evaluate(() => SGIOffline.syncNow());
         expect(lost).toBe(true);
-        const exported = await source.evaluate(() => SGIOffline.exportPending());
+        const [download] = await Promise.all([
+            source.waitForEvent('download'),
+            source.locator('#sgi-exportar-pendencias').click(),
+        ]);
         const target = await authenticate(targetContext);
-        await expect(target.locator('#sgi-importar-pendencias')).toBeVisible();
-        await target.evaluate(async () => {
-            const db = await new Promise((resolve, reject) => { const request = indexedDB.open('sgi_offline'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
-            await new Promise((resolve, reject) => { const tx = db.transaction('mutation_queue', 'readwrite'); const store = tx.objectStore('mutation_queue'); const add = store.add({ id: 1000, session: 'other' }); add.onsuccess = () => store.delete(1000); tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
-            db.close();
-        });
-        const result = await target.evaluate(async payload => {
-            const preview = await SGIOffline.previewPending(JSON.stringify(payload));
-            await SGIOffline.importPending(JSON.stringify(payload));
-            const before = await SGIOffline.getPendingList();
-            const synced = await SGIOffline.syncNow();
-            return { preview, before, synced };
-        }, exported);
-        expect(result.before[0].id).toBeGreaterThan(original[0].id);
-        expect(result.synced.pending).toBe(0);
+        const chooser = target.waitForEvent('filechooser');
+        await target.getByRole('button', { name: 'Importar dependências (JSON)' }).click();
+        await (await chooser).setFiles(await download.path());
+        const dialog = target.getByRole('dialog', { name: 'Importar pendências de sincronização' });
+        await expect(dialog.getByRole('status')).toContainText('A categoria já possui jogo iniciado ou dados de execução');
+        await expect(dialog.getByRole('button', { name: 'Confirmar importação e sincronizar' })).toBeDisabled();
+        expect(await target.evaluate(() => SGIOffline.getPendingList())).toHaveLength(0);
+        expect(await source.evaluate(() => SGIOffline.getPendingList())).toHaveLength(original.length);
+        await source.unroute('**/api/v1/ocorrencias');
+        expect(await source.evaluate(() => SGIOffline.reconnect())).toBe(true);
+        const retry = await source.evaluate(() => SGIOffline.syncNow());
+        expect(retry.pending).toBe(0);
         const read = async () => jsonOrThrow(await request.get(new URL('api/v1/ocorrencias?id_jogo=' + fixture.idJogo, base).href), 'ocorrências persistidas');
         const rows = (await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'));
         expect(rows).toHaveLength(1);
@@ -287,7 +287,7 @@ test('recupera em outro dispositivo após perda da resposta persistida e repete 
         expect(recoveredPoints).toHaveLength(1);
         expect(recoveredPoints[0].status_artilheiro).toBe('anulado');
         expect(Number(recoveredPoints[0].conta_no_placar)).toBe(0);
-        await target.evaluate(async payload => { await SGIOffline.importPending(JSON.stringify(payload)); await SGIOffline.syncNow(); }, exported);
+        await source.evaluate(() => SGIOffline.syncNow());
         expect((await read()).filter(row => row.descricao_ocorrencia.includes('recuperação editada entre dispositivos'))).toEqual(rows);
     } finally { await sourceContext.close(); await targetContext.close(); }
 });

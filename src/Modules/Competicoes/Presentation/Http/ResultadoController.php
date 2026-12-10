@@ -65,7 +65,7 @@ final class ResultadoController
         if (($denied = $this->access->authorize($context['edition_id'])) !== null) {
             return $denied;
         }
-        return $this->mutations->run($request, 'lancar_resultado', function () use ($data): Response {
+        return $this->mutations->run($request, 'lancar_resultado', function () use ($data, $request): Response {
             try {
                 $result = array_key_exists('vencedor_wo_id', $data)
                     ? $this->service->lancarWo(
@@ -82,6 +82,7 @@ final class ResultadoController
                         $data['resultados'],
                         $data['pontos'] ?? [],
                         (int) ($_SESSION['id_usuario'] ?? $_SESSION['id'] ?? 0),
+                        allowCorrection: !$request->fromRecoveryBatch,
                     );
                 return Response::json($result);
             } catch (JogoResolucaoAmbiguaException $exception) {

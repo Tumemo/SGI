@@ -272,6 +272,17 @@ $router->post('/api/v1/sincronizacao/recibo', $withDatabase(
         new \App\Modules\Acesso\Presentation\Http\CompetitionAccess(new \App\Modules\Acesso\Infrastructure\MysqliInterclasseRepository($conn)),
     ),
 ));
+$router->post('/api/v1/sincronizacao/importar', $withDatabase(
+    static fn (mysqli $conn) => new \App\Modules\Sincronizacao\Presentation\Http\RecoveryBatchController(
+        new \App\Modules\Sincronizacao\Application\RecoveryBatch(
+            new \App\Modules\Sincronizacao\Infrastructure\MysqliRecoveryScope($conn),
+            new \App\Modules\Sincronizacao\Infrastructure\MysqliMutationStore($conn),
+            new \App\Shared\Database\MysqliTransactionRunner($conn),
+        ),
+        new \App\Modules\Acesso\Presentation\Http\CompetitionAccess(new \App\Modules\Acesso\Infrastructure\MysqliInterclasseRepository($conn)),
+        $router,
+    ),
+));
 $router->post('/api/v1/sincronizacao/chaveamento', $withDatabase(
     static fn (mysqli $conn) => new \App\Modules\Sincronizacao\Presentation\Http\ChaveamentoSyncController(
         new \App\Modules\Sincronizacao\Infrastructure\MysqliChaveamentoSyncGateway($conn),

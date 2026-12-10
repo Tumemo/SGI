@@ -507,32 +507,23 @@ test.describe.serial('Fluxo único de cronograma — jornada E2E', () => {
                 const destino = await destinoContext.newPage();
                 await entrarComo(destino, 'mesario', '123');
                 await destino.waitForURL(/\/painel\?id=\d+/);
-                await destino.evaluate(async () => {
-                    const db = await new Promise((resolve, reject) => { const open = indexedDB.open('sgi_offline'); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
-                    await new Promise((resolve, reject) => { const tx = db.transaction('mutation_queue', 'readwrite'); const store = tx.objectStore('mutation_queue'); const add = store.add({ id: 10000, session: 'other' }); add.onsuccess = () => store.delete(10000); tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
-                    db.close();
-                });
                 const recuperacao = await destino.evaluate(async payload => {
-                    const preview = await SGIOffline.previewPending(JSON.stringify(payload));
-                    await SGIOffline.importPending(JSON.stringify(payload));
-                    const queue = await SGIOffline.getPendingList();
-                    const sync = await SGIOffline.syncNow();
-                    return { preview, queue, sync, pending: await SGIOffline.getPendingList() };
-                }, pacote);
-                expect(recuperacao.queue.every(item => item.id > 10000)).toBe(true);
-                expect(recuperacao.sync.pending, JSON.stringify(recuperacao.pending)).toBe(0);
-                const antesReplay = await jsonOrThrow(await request.get(`api/v1/jogos?id_modalidade=${fixture.idModalidade}`), 'estado antes da reimportação');
-                await destino.evaluate(async payload => { await SGIOffline.importPending(JSON.stringify(payload)); return SGIOffline.syncNow(); }, pacote);
-                const depoisReplay = await jsonOrThrow(await request.get(`api/v1/jogos?id_modalidade=${fixture.idModalidade}`), 'estado depois da reimportação');
-                // O horário da consulta muda entre chamadas. Compare todos os campos persistidos.
-                function estadoPersistido(jogos) {
-                    return jogos.map(jogo => {
-                        const persistido = { ...jogo };
-                        delete persistido.servidor_epoch_ms;
-                        return persistido;
+                    const response = await fetch('/api/v1/sincronizacao/importar', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-SGI-CSRF': window.SGI_CSRF_TOKEN },
+                        body: JSON.stringify(payload),
                     });
+                    return { status: response.status, data: await response.json(), pending: await SGIOffline.getPendingList() };
+                }, pacote);
+                if (recuperacao.status === 200) {
+                    // Se a última resposta perdida era o único item restante, o recibo basta.
+                    expect(recuperacao.data.confirmed).toBe(pacote.items.length);
+                    expect(recuperacao.data.applied).toBe(0);
+                } else {
+                    expect(recuperacao.status).toBe(409);
+                    expect(recuperacao.data.message).toMatch(/categoria já possui/);
                 }
-                expect(estadoPersistido(depoisReplay)).toEqual(estadoPersistido(antesReplay));
+                expect(recuperacao.pending).toHaveLength(0);
             } finally { await destinoContext.close(); }
             await mesarioPage.unroute('**/api/v1/resultados');
             await mesarioPage.evaluate(() => SGIOffline.reconnect());

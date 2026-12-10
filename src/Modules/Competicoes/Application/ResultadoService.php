@@ -29,7 +29,7 @@ final class ResultadoService
     }
 
     /** @param array<mixed> $results @param array<mixed> $points @return array<string, mixed> */
-    public function lancar(int $gameId, ?string $tag, int $modalityId, array $results, array $points = [], int $operatorId = 0): array
+    public function lancar(int $gameId, ?string $tag, int $modalityId, array $results, array $points = [], int $operatorId = 0, bool $allowCorrection = true): array
     {
         $results = array_values($results);
         if ($results === []) {
@@ -65,7 +65,7 @@ final class ResultadoService
         if ($points !== [] && $operatorId <= 0) {
             throw new InvalidArgumentException('Operador inválido para sincronizar pontos offline.');
         }
-        return $this->transactions->run(function () use ($gameId, $tag, $modalityId, $results, $scores, $points, $operatorId): array {
+        return $this->transactions->run(function () use ($gameId, $tag, $modalityId, $results, $scores, $points, $operatorId, $allowCorrection): array {
             $resolvedGameId = $this->repository->resolveAndValidate($gameId, $tag, $modalityId, $results);
             if ($resolvedGameId <= 0) {
                 throw new \RuntimeException('Não foi possível identificar o jogo no servidor.');
@@ -82,6 +82,9 @@ final class ResultadoService
                 throw new InvalidArgumentException('Uma vitória por W.O. não pode ser alterada pelo lançamento de placar.');
             }
             $closed = ChaveamentoRules::jogoEstaEncerrado($state['status_jogo']);
+            if ($closed && !$allowCorrection) {
+                throw new InvalidArgumentException('O jogo já foi encerrado. A recuperação não pode substituir o resultado.');
+            }
             if ($closed) {
                 (new PlacarService())->validarAlteracao($scores);
             } else {

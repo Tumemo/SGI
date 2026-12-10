@@ -28,6 +28,7 @@ final class Request
         private readonly array $headers = [],
         private readonly array $server = [],
         private readonly ?string $rawBody = null,
+        public readonly bool $fromRecoveryBatch = false,
     ) {
     }
 
@@ -77,7 +78,7 @@ final class Request
 
     public function withPath(string $path): self
     {
-        return new self($this->method, $path, $this->query, $this->post, $this->files, $this->headers, $this->server, $this->rawBody);
+        return new self($this->method, $path, $this->query, $this->post, $this->files, $this->headers, $this->server, $this->rawBody, $this->fromRecoveryBatch);
     }
 
     /** @return array<string, mixed> */

@@ -25,14 +25,15 @@ final class MutationAction
                 (int) ($_SESSION['id_usuario'] ?? $_SESSION['id'] ?? 0),
                 $request->rawBody(),
             );
-            $previous = $this->store->begin($route, $identity);
+            $previous = $this->store->begin($route, $identity, !$request->fromRecoveryBatch);
             if ($previous !== null) {
                 return Response::json($previous['payload'], $previous['status']);
             }
-            if ($request->header('X-SGI-Recovery') === '1') {
-                $encoded = $request->header('X-SGI-Recovery-Base');
-                $expected = $encoded === null ? null : json_decode((string) base64_decode($encoded, true), true, 32, JSON_THROW_ON_ERROR);
-                $this->store->guardRecovery($route, $request->rawBody(), is_array($expected) ? $expected : null);
+            if (!$request->fromRecoveryBatch) {
+                if ($request->header('X-SGI-Recovery') === '1') {
+                    throw new MutationConflict('Use o arquivo de recuperação para importar todas as operações juntas.');
+                }
+                $this->store->lockExecutionScope($route, $request->allInput());
             }
             $response = $action();
             if ($response->status() < 400) {

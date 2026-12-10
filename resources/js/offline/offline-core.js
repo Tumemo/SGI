@@ -689,6 +689,21 @@
         return nome ? String(headers[nome] || '') : '';
     }
 
+    function recoveryPath(url) {
+        var parsed = new URL(url, window.location.href);
+        var match = /\/api\/(?:v1\/)?[^?#]*$/.exec(parsed.pathname);
+        if (!match) return url;
+        var aliases = {
+            '/api/lancar_resultado.php': '/api/v1/resultados',
+            '/api/ocorrencias.php': '/api/v1/ocorrencias',
+            '/api/ocorrencias_turmas.php': '/api/v1/ocorrencias-turmas',
+            '/api/jogos.php': '/api/v1/jogos',
+            '/api/partidas.php': '/api/v1/partidas',
+            '/api/sincronizar_chaveamento.php': '/api/v1/sincronizacao/chaveamento'
+        };
+        return (aliases[match[0]] || match[0]) + parsed.search;
+    }
+
     function portableItem(item, items) {
         var headers = {};
         headers['X-SGI-Mutation-Id'] = mutationId(item);
@@ -702,9 +717,12 @@
             delete dependency.mutationId;
             // O destino verifica novamente qualquer confirmação remota.
             delete dependency.resolvedId;
+            if (dependency.receipt) {
+                dependency.receipt = Object.assign({}, dependency.receipt, { path: recoveryPath(dependency.receipt.path) });
+            }
         }
         return {
-            method: item.method, url: item.url, body: item.body, headers: headers,
+            method: item.method, url: recoveryPath(item.url), body: item.body, headers: headers,
             sourceTemporaryId: item.sourceTemporaryId || (item.id ? 'temp_' + item.id : null),
             createdAt: item.createdAt, dependsOn: dependency || null, expectedState: item.expectedState || null,
             dispatchBody: item.dispatchBody,
@@ -716,7 +734,7 @@
     function exportPending() {
         return Promise.all([idbQueueAll(), openDB()]).then(function (values) {
             var items = values[0], db = values[1];
-            var payload = { schemaVersion: 2, owner: SESSION_KEY, exportedAt: new Date().toISOString(), items: items.map(function (item) { return portableItem(item, items); }), drafts: [] };
+            var payload = { schemaVersion: 2, owner: SESSION_KEY, exportedAt: new Date().toISOString(), items: ordenarFila(items).map(function (item) { return portableItem(item, items); }), drafts: [] };
             var layer = window.SGIDataLayer;
             var local = layer && layer.read ? Promise.all(['jogos', 'partidas', 'pontos', 'ocorrencias'].map(function (store) {
                 return layer.read(store).then(function (rows) { return { store: store, rows: rows.filter(function (row) { return row._pendente === true || row._local === true; }) }; });
@@ -742,7 +760,7 @@
 
     function downloadPending() {
         return exportPending().then(function (payload) {
-            var text = JSON.stringify(payload, null, 2);
+            var text = JSON.stringify(payload);
             if (typeof Blob === 'undefined' || !window.URL || typeof window.URL.createObjectURL !== 'function') return payload;
             var blob = new Blob([text], { type: 'application/json;charset=utf-8' });
             var url = window.URL.createObjectURL(blob);
@@ -758,218 +776,114 @@
     }
 
     function lerPacote(input) {
-        if (input && Number(input.size) > MAX_IMPORT_BYTES) return Promise.reject(new Error('O arquivo de pendências excede o limite de 2 MB.'));
         var text = typeof input === 'string' ? Promise.resolve(input) :
             (input && typeof input.text === 'function' ? input.text() : Promise.reject(new Error('Arquivo de pendências inválido.')));
         return text.then(function (value) {
             if (new Blob([value]).size > MAX_IMPORT_BYTES) throw new Error('O arquivo de pendências excede o limite de 2 MB.');
             var payload;
             try { payload = JSON.parse(value); } catch (_) { throw new Error('O arquivo de pendências não contém JSON válido.'); }
-            if (!payload || [1, 2].indexOf(Number(payload.schemaVersion)) === -1 || !Array.isArray(payload.items)) throw new Error('Versão ou estrutura de pendências não reconhecida.');
+            if (!payload || [1, 2].indexOf(Number(payload.schemaVersion)) === -1 || !Array.isArray(payload.items)) {
+                throw new Error('Versão ou estrutura de pendências não reconhecida.');
+            }
             if (payload.items.length > MAX_IMPORT_ITEMS) throw new Error('O arquivo de pendências contém itens demais.');
-            if (payload.drafts && payload.drafts.length && payload.owner !== SESSION_KEY) throw new Error('Os rascunhos pertencem a outro namespace de operador.');
-            if (payload.drafts !== undefined && (!Array.isArray(payload.drafts) || payload.drafts.some(function (draft) {
-                return !draft || ['jogos', 'partidas', 'pontos', 'ocorrencias'].indexOf(draft.store) === -1 || !Array.isArray(draft.rows) || draft.rows.some(function (row) { return !row || typeof row !== 'object' || Array.isArray(row); });
-            }))) throw new Error('Rascunhos inválidos.');
-            var invalid = [];
-            var found = payload.items.length;
-            payload.items = payload.items.map(function (original, index) {
-                try {
-                if (!original || typeof original !== 'object') throw new Error('Operação inválida.');
-                if (isPasswordChangeEndpoint(original.url)) throw new Error('Arquivos de pendências não podem conter troca de senha.');
-                var id = mutationId(original);
-                if (!id || (id !== SESSION_KEY && id.indexOf(SESSION_KEY + '-') !== 0)) throw new Error('A pendência pertence a outro operador ou não possui identidade.');
-                var method = String(original.method || '').toUpperCase();
-                if (!isMutation(method)) throw new Error('O arquivo contém uma operação que não pode ser sincronizada.');
-                if (!original.url || !isSameOrigin(original.url)) throw new Error('O arquivo contém uma URL fora do servidor SGI local.');
-                var path = new URL(original.url, window.location.href).pathname;
-                var aliases = { '/api/lancar_resultado.php': '/api/v1/resultados', '/api/ocorrencias.php': '/api/v1/ocorrencias', '/api/ocorrencias_turmas.php': '/api/v1/ocorrencias-turmas', '/api/jogos.php': '/api/v1/jogos', '/api/partidas.php': '/api/v1/partidas', '/api/sincronizar_chaveamento.php': '/api/v1/sincronizacao/chaveamento' };
-                var alias = aliases[path.slice(aplicacaoBasePath().length)];
-                if (alias) { path = aplicacaoBasePath() + alias; original = Object.assign({}, original, { url: aplicacaoUrl(alias) }); }
-                var unsupported = !/^\/api\/v1\/(?:ocorrencias|ocorrencias-turmas|pontos|resultados|jogos|partidas|sincronizacao\/chaveamento)$/.test(path.slice(aplicacaoBasePath().length));
-                if (original.body != null && typeof original.body !== 'string') throw new Error('Corpo da operação inválido.');
-                var item = portableItem(original, []);
-                if (unsupported) item.recoveryError = 'Rota sem contrato de recuperação. Preserve o registro para revisão no dispositivo original.';
-                if (item.dispatchBody != null && typeof item.dispatchBody !== 'string') throw new Error('Corpo de reenvio inválido.');
-                item.session = SESSION_KEY;
-                item.recovery = true;
-                item.projectionPending = false;
-                item.tries = 0;
-                if (original.dependsOn && !item.dependsOn.operationId) item.recoveryError = 'O arquivo antigo perdeu a identidade da criação. Recupere o vínculo no dispositivo original.';
-                if (item.dependsOn && ['id_ocorrencia', 'id_ponto'].indexOf(item.dependsOn.field) === -1) throw new Error('Campo de dependência inválido.');
-                if (item.dependsOn && item.dependsOn.receipt) {
-                    var receipt = item.dependsOn.receipt;
-                    if (receipt.operationId !== item.dependsOn.operationId || receipt.method !== 'POST' ||
-                        typeof receipt.body !== 'string' || !String(receipt.operationId).startsWith(SESSION_KEY + '-') ||
-                        receipt.path !== aplicacaoBasePath() + '/api/v1/' + (item.dependsOn.field === 'id_ponto' ? 'pontos' : 'ocorrencias')) throw new Error('Recibo de dependência incompatível.');
+            if (payload.owner && payload.owner !== SESSION_KEY) throw new Error('O arquivo pertence a outro operador ou a uma credencial anterior.');
+            var keys = new Set();
+            payload.items.forEach(function (item) {
+                if (!item || typeof item.url !== 'string' || typeof item.body !== 'string' || !isMutation(item.method)) {
+                    throw new Error('O arquivo contém uma operação inválida.');
                 }
-                if (item.dispatchBody !== undefined && item.dispatchBody !== item.body) {
-                    var dispatched = JSON.parse(item.dispatchBody);
-                    var sourceBody = JSON.parse(item.body);
-                    var reference = item.dependsOn;
-                    if (!reference || !Number.isSafeInteger(dispatched[reference.field]) || dispatched[reference.field] <= 0) throw new Error('Corpo reenviado diverge da operação original.');
-                    dispatched[reference.field] = sourceBody[reference.field];
-                    if (JSON.stringify(dispatched) !== JSON.stringify(sourceBody)) throw new Error('O reenvio altera dados além da referência resolvida.');
-                }
-                item.needsReview = !!item.recoveryError;
-                return item;
-                } catch (error) {
-                    invalid.push('Operação ' + (index + 1) + ' — ' + error.message);
-                    return null;
-                }
+                var path = recoveryPath(item.url);
+                if (isPasswordChangeEndpoint(path)) throw new Error('Arquivos de pendências não podem conter troca de senha.');
+                var key = mutationId(item);
+                if (!key.startsWith(SESSION_KEY + '-')) throw new Error('A pendência pertence a outro operador ou não possui identidade.');
+                if (keys.has(key)) throw new Error('Identidade de operação repetida no arquivo.');
+                keys.add(key);
             });
-            if (invalid.length) throw new Error('Encontradas ' + found + ', válidas ' + (found - invalid.length) + ', inválidas ' + invalid.length + '. Nenhuma operação adicionada.\n' + invalid.join('\n'));
-            return payload;
+            return {
+                payload: payload,
+                text: JSON.stringify(Object.assign({}, payload, {
+                    items: ordenarFila(payload.items.map(function (item) {
+                        return Object.assign({}, item, { url: recoveryPath(item.url) });
+                    }))
+                }))
+            };
         });
     }
 
-    function mesmaOperacao(a, b) {
-        return a.method === b.method && resolveUrl(a.url) === resolveUrl(b.url) && a.body === b.body &&
-            (a.dispatchBody === undefined || b.dispatchBody === undefined || a.dispatchBody === b.dispatchBody) &&
-            JSON.stringify(a.dependsOn && [a.dependsOn.operationId, a.dependsOn.field]) === JSON.stringify(b.dependsOn && [b.dependsOn.operationId, b.dependsOn.field]);
+    function mesmasPendenciasDoArquivo(payload, queue) {
+        var queued = new Map(queue.map(function (item) { return [mutationId(item), item]; }));
+        return payload.items.map(function (item) {
+            var previous = queued.get(mutationId(item));
+            if (previous && (item.method !== previous.method || recoveryPath(item.url) !== recoveryPath(previous.url)
+                || item.body !== previous.body || (item.dispatchBody !== undefined && previous.dispatchBody !== undefined
+                    && item.dispatchBody !== previous.dispatchBody))) {
+                throw new Error('Conflito de conteúdo para a operação ' + mutationId(item));
+            }
+            return previous;
+        }).filter(Boolean);
+    }
+
+    function enviarPacote(packageData, preview) {
+        return fetchComTimeout(aplicacaoUrl('/api/v1/sincronizacao/importar') + (preview ? '?preview=1' : ''), {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-SGI-CSRF': window.SGI_CSRF_TOKEN || '' },
+            body: packageData.text
+        }, REQUEST_TIMEOUT_MS).then(function (response) {
+            return response.json().then(function (result) {
+                if (!response.ok || !result || result.success !== true
+                    || result.found !== packageData.payload.items.length
+                    || (!preview && result.applied + result.confirmed !== result.found)) {
+                    throw new Error(result && result.message || 'O servidor não confirmou o lote de recuperação.');
+                }
+                return result;
+            });
+        });
     }
 
     function previewPending(input) {
-        return lerPacote(input).then(function (payload) {
+        return lerPacote(input).then(function (packageData) {
             return idbQueueAll().then(function (queue) {
-                var known = new Map(queue.map(function (item) { return [mutationId(item), portableItem(item, queue)]; }));
-                var report = { version: payload.schemaVersion, found: payload.items.length, valid: 0, invalid: 0, duplicates: 0, confirmed: 0, conflicts: 0, unresolved: 0, details: [] };
-                payload.items.forEach(function (item) {
-                    var old = known.get(mutationId(item));
-                    if (old) {
-                        if (!mesmaOperacao(old, item)) report.conflicts++;
-                        else report.duplicates++;
-                    } else report.valid++;
-                    if (item.recoveryError) report.unresolved++;
-                    known.set(mutationId(item), item);
-                });
-                var receipts = new Map();
-                return ordenarFila(payload.items).reduce(function (chain, item) {
-                    return chain.then(function () {
-                        var id = mutationId(item);
-                        if (item.recoveryError) { report.details.push(id + ' — ' + item.recoveryError); return; }
-                        var body = item.dispatchBody || item.body;
-                        if (item.dependsOn && item.dispatchBody === undefined) {
-                            var parent = receipts.get(item.dependsOn.operationId);
-                            if (!parent || !parent.id) { report.details.push(id + ' — aguarda confirmação da criação'); report.unresolved++; return; }
-                            var data = JSON.parse(body);
-                            data[item.dependsOn.field] = parent.id;
-                            body = JSON.stringify(data);
-                        }
-                        return consultarRecibo({ method: item.method, path: new URL(item.url, window.location.href).pathname, operationId: id, body: body || '' }).then(function (result) {
-                            if (result.committed) { report.confirmed++; receipts.set(id, result.receipt.payload); }
-                            report.details.push(id + (result.committed ? ' — já confirmada no servidor' : ' — aguardando execução e validação de negócio'));
-                        }).catch(function (error) {
-                            if (error.status >= 400 && error.status < 500) report.conflicts++;
-                            report.details.push(id + ' — ' + error.message);
-                        });
-                    });
-                }, Promise.resolve()).then(function () { return report; });
+                mesmasPendenciasDoArquivo(packageData.payload, queue);
+                return enviarPacote(packageData, true);
             });
         });
     }
 
-    function restaurarRascunhos(drafts) {
-        var layer = window.SGIDataLayer;
-        if (!layer || !layer.read || !layer.restoreDraft) return Promise.resolve({ restored: 0, conflicts: 0 });
-        var report = { restored: 0, conflicts: 0 };
-        var fields = { jogos: 'id_jogo', partidas: 'id_partida', pontos: 'id_ponto', ocorrencias: 'id_ocorrencia' };
-        return (drafts || []).reduce(function (chain, draft) {
-            return chain.then(function () {
-                return layer.read(draft.store).then(function (current) {
-                    return draft.rows.reduce(function (writes, row) {
-                        return writes.then(function () {
-                            var id = row[fields[draft.store]];
-                            if (id == null) { report.conflicts++; return; }
-                            // Arquivo original permanece no backup transacional em caso de colisão.
-                            var previous = current.find(function (existing) { return String(existing[fields[draft.store]]) === String(id); });
-                            if (previous) { if (JSON.stringify(previous) !== JSON.stringify(row)) report.conflicts++; return; }
-                            return layer.restoreDraft(draft.store, id, row).then(function (inserted) { if (inserted) report.restored++; else report.conflicts++; });
-                        });
-                    }, Promise.resolve());
-                });
-            });
-        }, Promise.resolve()).then(function () { return report; });
-    }
-
     function importarPendencias(input) {
-        return lerPacote(input).then(function (payload) {
+        if (input && Number(input.size) > MAX_IMPORT_BYTES) return Promise.reject(new Error('O arquivo de pendências excede o limite de 2 MB.'));
+        return lerPacote(input).then(function (packageData) {
             if (syncing) throw new Error('Aguarde a sincronização em andamento.');
             return adquirirReservaSync().then(function (acquired) {
                 if (!acquired) throw new Error('Outra aba está sincronizando. Tente novamente.');
                 syncing = true;
                 var renewal = setInterval(function () { renovarReservaSync(); }, Math.floor(COORD_LEASE_MS / 3));
-                return openDB().then(function (db) {
-                    return new Promise(function (resolve, reject) {
-                        var tx = db.transaction([STORE_QUEUE, STORE_GET], 'readwrite');
-                        if (payload.drafts && payload.drafts.length) {
-                            var cache = tx.objectStore(STORE_GET);
-                            var archives = cache.getAll();
-                            archives.onsuccess = function () {
-                                var same = archives.result.some(function (row) { return row.url.indexOf(cacheKey('recovery-drafts|')) === 0 && JSON.stringify(row.drafts) === JSON.stringify(payload.drafts); });
-                                if (!same) cache.put({ url: cacheKey('recovery-drafts|' + TAB_ID + '|' + Date.now() + '|' + Math.random()), drafts: payload.drafts, savedAt: Date.now() });
-                            };
-                        }
-                        var store = tx.objectStore(STORE_QUEUE);
-                        var request = store.getAll();
-                        var count = 0;
-                        var failure;
-                        request.onsuccess = function () {
-                            try {
-                                var queue = request.result.filter(function (item) { return item.session === SESSION_KEY; });
-                                var known = new Map(queue.map(function (item) { return [mutationId(item), portableItem(item, queue)]; }));
-                                payload.items.forEach(function (item) {
-                                    var key = mutationId(item), previous = known.get(key);
-                                    if (previous && item.recoveryError && previous.body === item.body && previous.method === item.method && resolveUrl(previous.url) === resolveUrl(item.url) && previous.dependsOn && previous.dependsOn.operationId) {
-                                        item.dependsOn = previous.dependsOn;
-                                        item.recoveryError = '';
-                                        item.needsReview = false;
+                return idbQueueAll().then(function (queue) {
+                    var matching = mesmasPendenciasDoArquivo(packageData.payload, queue);
+                    return enviarPacote(packageData, false).then(function (result) {
+                        // Projeções e dependentes preexistentes são reconciliados pelo fluxo normal.
+                        // O lote já possui recibos persistidos e pode ser consultado novamente.
+                        return matching.reduce(function (chain, item) {
+                            return chain.then(function () {
+                                return consultarRecibo({
+                                    method: item.method, path: recoveryPath(item.url), operationId: mutationId(item),
+                                    body: item.dispatchBody || item.body
+                                }).then(function (receipt) {
+                                    if (receipt.committed) {
+                                        return confirmarProjecaoRemota(item, JSON.stringify(receipt.receipt.payload),
+                                            receipt.receipt.payload, { synced: 0, failed: 0 });
                                     }
-                                    if (previous && !mesmaOperacao(previous, item)) throw new Error('Conflito de conteúdo para a operação ' + key);
-                                    if (previous) return;
-                                    known.set(key, item);
-                                    store.add(item);
-                                    count++;
-                                });
-                            } catch (error) { failure = error; tx.abort(); }
-                        };
-                        tx.oncomplete = function () { resolve(count); };
-                        tx.onerror = tx.onabort = function () { reject(failure || tx.error || new Error('Importação interrompida. Nenhuma operação adicionada.')); };
+                                }).catch(function () {});
+                            });
+                        }, Promise.resolve()).then(function () {
+                            return refreshPending().then(function () { return result; });
+                        });
                     });
-                }).then(function (count) {
-                    return restaurarRascunhos(payload.drafts).then(function (draftReport) { return refreshPending().then(function () { return { imported: count, pending: state.pending, draftsRestored: draftReport.restored, draftConflicts: draftReport.conflicts }; }); });
                 }).finally(function () {
                     clearInterval(renewal);
                     syncing = false;
                     notify();
                     avisarAbas('queue-changed');
                     return liberarReservaSync();
-                });
-            });
-        });
-    }
-
-    function resolverDependenciaManual(operationId, parentId, file) {
-        return lerPacote(file).then(function (payload) {
-            var parent = payload.items.find(function (item) { return mutationId(item) === parentId && item.method === 'POST'; });
-            if (!parent) throw new Error('A criação selecionada precisa estar no arquivo original.');
-            var descriptor = { method: parent.method, path: new URL(parent.url, window.location.href).pathname, operationId: parentId, body: parent.dispatchBody || parent.body };
-            return consultarRecibo(descriptor).then(function (result) {
-                if (!result.committed || !result.receipt.payload.id) throw new Error('A criação ainda não possui recibo confirmado.');
-                if (syncing) throw new Error('Aguarde a sincronização atual.');
-                return adquirirReservaSync().then(function (acquired) {
-                    if (!acquired) throw new Error('Outra aba está sincronizando.');
-                    syncing = true;
-                    return idbQueueAll().then(function (queue) {
-                        var item = queue.find(function (row) { return mutationId(row) === operationId; });
-                        if (!item || !item.recoveryError || !item.dependsOn) throw new Error('A operação selecionada não exige resolução manual.');
-                        var resource = item.dependsOn.field === 'id_ponto' ? 'pontos' : 'ocorrencias';
-                        if (descriptor.path !== aplicacaoBasePath() + '/api/v1/' + resource) throw new Error('O recibo não corresponde ao tipo da dependência.');
-                        item.dependsOn = { operationId: parentId, field: item.dependsOn.field, receipt: descriptor, resolvedId: result.receipt.payload.id };
-                        item.recoveryError = '';
-                        item.needsReview = false;
-                        return idbQueueUpdate(item);
-                    }).finally(function () { syncing = false; notify(); return liberarReservaSync(); });
                 });
             });
         });
@@ -1950,8 +1864,7 @@
         container.setAttribute('aria-labelledby', 'sgi-recovery-title');
         container.innerHTML = '<div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">' +
             '<div class="modal-header"><h2 class="modal-title fs-5" id="sgi-recovery-title">Importar pendências de sincronização</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>' +
-            '<div class="modal-body"><p role="status" aria-live="polite"></p><pre class="text-wrap"></pre>' +
-            '<fieldset class="d-none"><legend class="fs-6">Revisar vínculo antigo após importar</legend><label class="form-label">Operação pendente<select class="form-select recovery-child"></select></label><label class="form-label">Criação comprovada no registro original<select class="form-select recovery-parent"></select></label><button type="button" class="btn btn-outline-primary recovery-resolve">Verificar recibo e vincular</button><p class="small">Confira as descrições originais antes de escolher. O servidor verifica o recibo e a edição novamente.</p></fieldset></div>' +
+            '<div class="modal-body"><p role="status" aria-live="polite"></p><pre class="text-wrap"></pre></div>' +
             '<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Fechar</button><button type="button" class="btn btn-primary" disabled>Confirmar importação e sincronizar</button></div></div></div>';
         document.body.appendChild(container);
         var modal = new window.bootstrap.Modal(container);
@@ -1959,50 +1872,25 @@
         var details = container.querySelector('pre');
         var confirm = container.querySelector('.btn-primary');
         var busy = false;
-        var importedReport = null;
         container.addEventListener('hide.bs.modal', function (event) { if (busy) event.preventDefault(); });
         container.addEventListener('hidden.bs.modal', function () { modal.dispose(); container.remove(); });
         modal.show();
-        status.textContent = 'Validando arquivo e identidade das operações…';
+        status.textContent = 'Validando arquivo, dependências e categorias no servidor…';
         return previewPending(file).then(function (report) {
-            status.textContent = 'Versão ' + report.version + '. Encontradas ' + report.found + ', válidas ' + report.valid + ', inválidas ' + report.invalid + ', já confirmadas ' + report.confirmed + ', já na fila ' + report.duplicates + ', conflitos ' + report.conflicts + ', dependências não resolvidas ' + report.unresolved + '.';
-            details.textContent = report.details.join('\n') + '\nOs rascunhos originais ficam no arquivo local de recuperação. Colisões de referências exigem revisão antes de retomar o jogo.';
-            confirm.disabled = report.conflicts > 0;
-            if (report.unresolved) {
-                lerPacote(file).then(function (payload) {
-                    var fieldset = container.querySelector('fieldset');
-                    fieldset.classList.remove('d-none');
-                    var children = fieldset.querySelector('.recovery-child');
-                    var parents = fieldset.querySelector('.recovery-parent');
-                    payload.items.filter(function (item) { return item.recoveryError; }).forEach(function (item) {
-                        children.add(new Option(mutationId(item) + ' — ' + item.body, mutationId(item)));
-                    });
-                    payload.items.filter(function (item) { return item.method === 'POST'; }).forEach(function (item) {
-                        parents.add(new Option(mutationId(item) + ' — ' + item.body, mutationId(item)));
-                    });
-                    var resolveButton = fieldset.querySelector('.recovery-resolve');
-                    resolveButton.addEventListener('click', function () {
-                        if (busy) return;
-                        busy = true;
-                        resolveButton.disabled = true;
-                        resolverDependenciaManual(children.value, parents.value, file).then(function () {
-                            status.textContent = 'Vínculo confirmado pelo servidor. Use Sincronizar agora para reenviar a pendência.';
-                        }).catch(function (error) { status.textContent = error.message; }).finally(function () { busy = false; resolveButton.disabled = false; });
-                    });
-                }).catch(function (error) { status.textContent = error.message; });
-            }
-
+            status.textContent = report.found + ' operações encontradas, ' + report.confirmed + ' já confirmadas.';
+            details.textContent = report.categories.length ? 'Categorias verificadas: ' + report.categories.join(', ') + '.' : 'O arquivo não tem operações para aplicar.';
+            confirm.disabled = report.found === 0;
             confirm.addEventListener('click', function () {
                 if (busy) return;
                 busy = true;
                 confirm.disabled = true;
-                status.textContent = 'Importando e verificando confirmação no servidor…';
-                importarPendencias(file).then(function (result) { importedReport = result; return window.SGIOffline.syncNow(); }).then(function (result) {
-                    status.textContent = 'Confirmadas ' + result.synced + ', falhas ' + result.failed + ', em revisão ' + result.needsReview + ', pendentes ' + result.pending + '. Rascunhos restaurados ' + importedReport.draftsRestored + ', colisões preservadas para revisão ' + importedReport.draftConflicts + '.';
-                    return idbQueueAll();
-                }).then(function (items) {
-                    details.textContent = items.map(function (item) { return mutationId(item) + ' — ' + (item.lastError || item.recoveryError || 'Aguardando confirmação'); }).join('\n') || (importedReport.draftConflicts ? 'Operações confirmadas. Confira os rascunhos em conflito no arquivo de recuperação antes de retomar a operação.' : 'Todas as operações desta fila foram confirmadas.');
-                }).catch(function (error) { status.textContent = error.message; }).finally(function () { busy = false; });
+                status.textContent = 'Verificando novamente e aplicando o lote…';
+                importarPendencias(file).then(function (result) {
+                    status.textContent = result.applied + ' operações aplicadas, ' + result.confirmed + ' já confirmadas.';
+                    details.textContent = 'Atualize a página para consultar os dados do servidor.';
+                }).catch(function (error) {
+                    status.textContent = error.message;
+                }).finally(function () { busy = false; });
             });
         }).catch(function (error) { status.textContent = error.message; });
     }
@@ -2217,7 +2105,6 @@
         checkSession: function (force) { return verificarSessao(force !== false); },
         checkAccess: function (force) { return verificarAcesso(force !== false); },
         getTabId: function () { return TAB_ID; },
-        resolvePendingDependency: resolverDependenciaManual,
         previewPending: previewPending,
         exportPending: exportPending,
         downloadPending: downloadPending,

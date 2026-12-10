@@ -35,4 +35,8 @@ Os testes offline atuais cobrem timeout/servidor local, sessão expirada, respos
 
 ## Próxima etapa recomendada
 
-Se o fluxo crescer, adicionar uma tela de pendências com lista por partida e reautenticação. O banner já oferece tentativa manual, exportação e seleção de arquivo para importação usando `SGIOffline.getPendingList()`, `syncNow()`, `downloadPending()` e `importPending(file)`; a tela não deve remover registros diretamente do IndexedDB.
+O banner oferece tentativa manual, exportação e seleção de arquivo. **Exportar recuperação** baixa um JSON portátil de até 2 MB. Para usar o arquivo em outro navegador, entre na mesma instalação lógica com a conta do mesário que o exportou e escolha **Importar dependências (JSON)** no painel do mesário. A prévia precisa de conexão com o servidor. O caminho de acesso pode mudar. Arquivos anteriores são aceitos quando a identidade e os vínculos são verificáveis.
+
+O servidor verifica todas as categorias do lote e repete a conferência na confirmação. Se qualquer categoria do lote já tiver jogo iniciado, pausado, concluído ou evidência de execução, nenhuma operação nova do arquivo será aplicada. Jogos agendados e BYEs estruturais com uma equipe e sem registro de execução fazem parte da preparação. Se o lote inteiro já foi recebido, a tela informa os recibos anteriores. Se a validação falhar, preserve o arquivo e a fila no dispositivo de origem. Os rascunhos do arquivo servem à revisão local. A aplicação dos dados ocorre pelas operações validadas.
+
+A confirmação usa `POST /api/v1/sincronizacao/importar` em uma transação para operações e recibos. O mesmo endpoint com `?preview=1` consulta a elegibilidade. A fila normal continua disponível em `SGIOffline.getPendingList()` e `syncNow()`. O envio de um arquivo usa `downloadPending()`, `previewPending(file)` e `importPending(file)`.

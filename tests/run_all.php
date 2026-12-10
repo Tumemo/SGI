@@ -16,6 +16,7 @@ require_once __DIR__ . '/Integration/MesarioResourceScopeTest.php';
 require_once __DIR__ . '/Integration/TemporaryResolutionScopeTest.php';
 require_once __DIR__ . '/Integration/ExceptionEnvelopeTest.php';
 require_once __DIR__ . '/Integration/CronometroPersistenceTest.php';
+require_once __DIR__ . '/Integration/OfflineRecoveryBatchTest.php';
 require_once __DIR__ . '/Integration/AuthAndRbacTest.php';
 require_once __DIR__ . '/Integration/InterclasseLifecycleTest.php';
 require_once __DIR__ . '/Integration/DefaultModalitiesPlanningTest.php';
@@ -163,6 +164,7 @@ try {
     } else {
     // 0. Fixtures sintéticas das regressões da auditoria
     $runScenario('AuditFixturesTest', static fn () => AuditFixturesTest::run());
+    $runScenario('OfflineRecoveryBatchTest', static fn () => \SGITests\Integration\OfflineRecoveryBatchTest::run());
     $runScenario('MesarioResourceScopeTest', static fn () => MesarioResourceScopeTest::run());
     $runScenario('TemporaryResolutionScopeTest', static fn () => TemporaryResolutionScopeTest::run());
     $runScenario('ExceptionEnvelopeTest', static fn () => ExceptionEnvelopeTest::run());

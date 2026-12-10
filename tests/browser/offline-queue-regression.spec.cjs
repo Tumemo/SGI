@@ -726,55 +726,67 @@ test('exportação de pendências remove identificador local e credencial CSRF',
     expect(exportado.items[0].headers['X-SGI-Mutation-Id']).toMatch(/^queue-audit-/);
 });
 
-test('importação de pendências é idempotente e rejeita outra sessão', async ({ page }) => {
-    const resultado = await page.evaluate(async () => {
-        const item = await SGIOffline.queueMutation('POST', '/api/v1/resultados', '{"id_jogo":12}', {});
-        const payload = await SGIOffline.exportPending();
-        const importado = await SGIOffline.importPending(JSON.stringify(payload));
-        let rejeitado = false;
-        try {
-            await SGIOffline.importPending(JSON.stringify({
-                schemaVersion: 1,
-                items: [{ ...payload.items[0], headers: { 'X-SGI-Mutation-Id': 'outro-operador-abc' } }],
-            }));
-        } catch (_) { rejeitado = true; }
-        return { importado, rejeitado, fila: await SGIOffline.getPendingList(), id: item.id };
+test('arquivo baixado é compacto e mantém a rota portátil no servidor de destino', async ({ page, browser }, testInfo) => {
+    const { readFile } = require('node:fs/promises');
+    await page.evaluate(async () => {
+        await SGIOffline.queueMutation('POST', 'https://offline.sgi.test/sgi/api/v1/resultados',
+            JSON.stringify({ id_jogo: 12, observacao: 'x'.repeat(2096600) }), {});
     });
-    expect(resultado.importado.imported).toBe(0);
-    expect(resultado.rejeitado).toBe(true);
-    expect(resultado.fila).toHaveLength(1);
-    expect(resultado.fila[0].id).toBe(resultado.id);
+    const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.evaluate(async () => { await SGIOffline.downloadPending(); }),
+    ]);
+    const file = testInfo.outputPath(download.suggestedFilename());
+    await download.saveAs(file);
+    const bytes = await readFile(file);
+    expect(bytes.length).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(JSON.parse(bytes).items[0].url).toBe('/api/v1/resultados');
+
+    const target = await browser.newPage();
+    try {
+        await target.route('https://destino.sgi.test/**', route => route.fulfill({ contentType: 'text/html', body: '<html><body></body></html>' }));
+        await target.goto('https://destino.sgi.test/painel/');
+        await target.evaluate(() => {
+            window.SGI_CACHE_KEY = 'queue-audit';
+            window.SGI_BASE_PATH = '/painel';
+        });
+        await target.addScriptTag({ path: path.resolve(__dirname, '../../resources/js/offline/offline-core.js') });
+        const packets = [];
+        await target.route('**/painel/api/v1/sincronizacao/importar', route => {
+            packets.push(route.request().postDataJSON());
+            return route.fulfill({ json: { success: true, found: 1, applied: 1, confirmed: 0, categories: [3] } });
+        });
+        const imported = await target.evaluate(text => SGIOffline.importPending(text), bytes.toString());
+        expect(imported.applied).toBe(1);
+        expect(packets[0].items[0].url).toBe('/api/v1/resultados');
+        expect(await target.evaluate(() => SGIOffline.getPendingList())).toHaveLength(0);
+        await expect(target.evaluate(text => {
+            const packet = JSON.parse(text);
+            packet.owner = 'outro-operador';
+            return SGIOffline.importPending(JSON.stringify(packet));
+        }, bytes.toString())).rejects.toThrow(/outro operador/);
+        expect(packets).toHaveLength(1);
+    } finally { await target.close(); }
 });
 
-test('pacote transfere dependência para IndexedDB com IDs diferentes e preserva revisão localizada', async ({ page, browser }) => {
-    const payload = await page.evaluate(async () => {
+test('envia a criação e a edição dependente em uma requisição sem disparar a fila do destino', async ({ page }) => {
+    const packets = [];
+    await page.route('**/api/v1/sincronizacao/importar', route => {
+        packets.push(route.request().postDataJSON());
+        return route.fulfill({ json: { success: true, found: 2, applied: 2, confirmed: 0, categories: [3] } });
+    });
+    const result = await page.evaluate(async () => {
         const parent = await SGIOffline.queueMutation('POST', '/api/v1/ocorrencias', '{"descricao_ocorrencia":"original"}', {});
         await SGIOffline.queueMutation('PUT', '/api/v1/ocorrencias', JSON.stringify({ id_ocorrencia: 'temp_' + parent.id, descricao_ocorrencia: 'editada' }), {});
-        return SGIOffline.exportPending();
+        const payload = await SGIOffline.exportPending();
+        await SGIOffline.queueMutation('POST', '/api/v1/ocorrencias', '{"descricao_ocorrencia":"nova"}', {});
+        return SGIOffline.importPending(JSON.stringify(payload));
     });
-    const context = await browser.newContext();
-    try {
-        const target = await context.newPage();
-        await target.route('https://offline.sgi.test/**', route => route.fulfill({ contentType: 'text/html', body: '<html><body></body></html>' }));
-        await target.goto('https://offline.sgi.test/');
-        await target.evaluate(() => { window.SGI_CACHE_KEY = 'queue-audit'; window.SGI_SESSION_ID = '7'; });
-        await target.addScriptTag({ path: path.resolve(__dirname, '../../resources/js/offline/offline-core.js') });
-        await target.route('**/api/v1/health', route => route.fulfill({ json: { success: true, status: 'ok', service: 'sgi' } }));
-        await target.route('**/api/v1/session', route => route.fulfill({ json: { success: true, usuario: { id: 7 } } }));
-        await target.route('**/api/v1/sincronizacao/recibo', route => route.fulfill({ json: { success: true, committed: false, receipt: null } }));
-        const bodies = [];
-        await target.route('**/api/v1/ocorrencias', route => {
-            bodies.push(route.request().postDataJSON());
-            return route.fulfill({ json: { success: true, id: 321 } });
-        });
-        const result = await target.evaluate(async packageData => {
-            for (let i = 0; i < 5; i++) await SGIOffline.queueMutation('POST', '/api/v1/ocorrencias', JSON.stringify({ seed: i }), {});
-            await SGIOffline.importPending(JSON.stringify(packageData));
-            return SGIOffline.syncNow();
-        }, payload);
-        expect(result.pending).toBe(0);
-        expect(bodies.find(body => body.descricao_ocorrencia === 'editada').id_ocorrencia).toBe(321);
-    } finally { await context.close(); }
+    expect(result.applied).toBe(2);
+    expect(packets).toHaveLength(1);
+    const [parent, child] = packets[0].items;
+    expect(child.dependsOn.operationId).toBe(parent.headers['X-SGI-Mutation-Id']);
+    expect(await page.evaluate(() => SGIOffline.getPendingList())).toHaveLength(3);
 });
 
 test('importação inválida não grava prefixo válido nem confia em confirmação do arquivo', async ({ page }) => {
@@ -806,63 +818,34 @@ test('confirmação provisória permanece pendente e recusa localizada permite o
     expect(result.pending).toBe(2);
 });
 
-test('ciclos e dependências ausentes ficam recuperáveis e não bloqueiam operação independente', async ({ page }) => {
-    await page.route('**/api/v1/sincronizacao/recibo', route => route.fulfill({ json: { success: true, committed: false } }));
+test('recusa do lote deixa a fila existente intacta e mantém o arquivo disponível', async ({ page }) => {
     let calls = 0;
-    await page.route('**/api/v1/ocorrencias', route => { calls++; return route.fulfill({ json: { success: true, id: 444 } }); });
-    const result = await page.evaluate(async () => {
-        const payload = { schemaVersion: 2, items: [
-            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_1"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-cycle-a' }, dependsOn: { operationId: 'queue-audit-cycle-b', field: 'id_ocorrencia' } },
-            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_2"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-cycle-b' }, dependsOn: { operationId: 'queue-audit-cycle-a', field: 'id_ocorrencia' } },
-            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_3"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-missing' }, dependsOn: { operationId: 'queue-audit-absent', field: 'id_ocorrencia' } },
-            { method: 'POST', url: '/api/v1/ocorrencias', body: '{}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-independent' } },
-        ] };
-        await SGIOffline.importPending(JSON.stringify(payload));
-        const summary = await SGIOffline.syncNow();
-        const saved = await SGIOffline.exportPending();
-        return { summary, saved };
+    await page.route('**/api/v1/sincronizacao/importar', route => {
+        calls++;
+        return route.fulfill({ status: 409, json: { success: false, message: 'Dependência sem confirmação' } });
     });
-    expect(calls).toBe(1);
-    expect(result.summary.pending).toBe(3);
-    expect(result.saved.items).toHaveLength(3);
-});
-
-test('conflito da mesma chave aborta lote inteiro e v1 perdido permanece exportável', async ({ page }) => {
     const result = await page.evaluate(async () => {
         await SGIOffline.queueMutation('POST', '/api/v1/ocorrencias', '{"text":"original"}', { 'X-SGI-Mutation-Id': 'queue-audit-original' });
-        let conflict = false;
+        const payload = { schemaVersion: 1, items: [
+            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_9"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-legacy' }, dependsOn: { mutationId: 9, field: 'id_ocorrencia' } },
+            { method: 'POST', url: '/api/v1/ocorrencias', body: '{}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-independent' } },
+        ] };
+        let error;
+        try { await SGIOffline.importPending(JSON.stringify(payload)); } catch (failure) { error = failure.message; }
+        let conflict;
         try {
-            await SGIOffline.importPending(JSON.stringify({ schemaVersion: 1, items: [
-                { method: 'POST', url: '/api/v1/ocorrencias', body: '{}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-prefix' } },
-                { method: 'POST', url: '/api/v1/ocorrencias', body: '{"text":"different"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-original' } },
+            await SGIOffline.importPending(JSON.stringify({ schemaVersion: 2, items: [
+                { method: 'POST', url: '/api/v1/ocorrencias', body: '{"text":"diferente"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-original' } },
             ] }));
-        } catch (_) { conflict = true; }
-        const length = (await SGIOffline.getPendingList()).length;
-        await SGIOffline.importPending(JSON.stringify({ schemaVersion: 1, items: [
-            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_9"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-legacy' }, dependsOn: { mutationId: 9, field: 'id_ocorrencia' }, remoteCommitted: true, serverResponse: '{"success":true}' },
-        ] }));
-        return { conflict, length, payload: await SGIOffline.exportPending(), pending: await SGIOffline.getPendingList() };
+        } catch (failure) { conflict = failure.message; }
+        return { error, conflict, queue: await SGIOffline.getPendingList(), original: payload.items.length };
     });
-    expect(result.conflict).toBe(true);
-    expect(result.length).toBe(1);
-    expect(result.pending[1].remoteCommitted).toBeUndefined();
-    expect(result.payload.items[1].recoveryError).toContain('identidade da criação');
-});
-
-test('vínculo manual exige recibo confirmado antes de liberar legado', async ({ page }) => {
-    await page.route('**/api/v1/sincronizacao/recibo', route => route.fulfill({ json: { success: true, committed: true, receipt: { status: 201, payload: { success: true, id: 888 } } } }));
-    const result = await page.evaluate(async () => {
-        const payload = JSON.stringify({ schemaVersion: 1, items: [
-            { method: 'POST', url: '/api/v1/ocorrencias', body: '{"descricao_ocorrencia":"original"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-parent-manual' } },
-            { method: 'PUT', url: '/api/v1/ocorrencias', body: '{"id_ocorrencia":"temp_5"}', headers: { 'X-SGI-Mutation-Id': 'queue-audit-child-manual' }, dependsOn: { mutationId: 5, field: 'id_ocorrencia' } },
-        ] });
-        await SGIOffline.importPending(payload);
-        await SGIOffline.resolvePendingDependency('queue-audit-child-manual', 'queue-audit-parent-manual', payload);
-        return SGIOffline.getPendingList();
-    });
-    expect(result[1].recoveryError).toBe('');
-    expect(result[1].dependsOn.resolvedId).toBe(888);
-    expect(result[1].dependsOn.operationId).toBe('queue-audit-parent-manual');
+    expect(calls).toBe(1);
+    expect(result.error).toContain('Dependência sem confirmação');
+    expect(result.conflict).toContain('Conflito de conteúdo');
+    expect(result.queue).toHaveLength(1);
+    expect(result.queue[0].body).toContain('original');
+    expect(result.original).toBe(2);
 });
 
 test('restauração concorrente de rascunho preserva a primeira gravação', async ({ page }) => {

@@ -95,6 +95,24 @@ final class ResultadoServiceTest extends TestCase
         ], $repository->launchArguments);
     }
 
+    public function testRecuperacaoNaoRetificaResultadoJaEncerrado(): void
+    {
+        $repository = new ResultadoRepositoryFake();
+        $repository->status = 'Concluido';
+        $service = new ResultadoService($repository, new TransactionRunnerFake(), new PontuacaoService(new PodioRepositoryFake()));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('A recuperação não pode substituir o resultado');
+        try {
+            $service->lancar(12, 'MM:2:0:N', 7, [
+                ['id_equipe' => 101, 'gols' => 1],
+                ['id_equipe' => 102, 'gols' => 0],
+            ], allowCorrection: false);
+        } finally {
+            self::assertSame([3, 1], array_column($repository->partidas, 'resultado_partida'));
+        }
+    }
+
     public function testPontosOfflineNaoEscolhemSuaPropriaAutoria(): void
     {
         $repository = new ResultadoRepositoryFake();

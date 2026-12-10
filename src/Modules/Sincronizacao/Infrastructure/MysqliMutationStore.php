@@ -6,11 +6,12 @@ namespace App\Modules\Sincronizacao\Infrastructure;
 
 use App\Modules\Sincronizacao\Domain\MutationConflict;
 use App\Modules\Sincronizacao\Domain\MutationIdentity;
+use App\Modules\Sincronizacao\Domain\RecoveryReceipts;
 use App\Shared\Database\Transaction;
 use mysqli;
 use RuntimeException;
 
-final class MysqliMutationStore
+final class MysqliMutationStore implements RecoveryReceipts
 {
     private ?string $lock = null;
     private bool $active = false;
@@ -20,9 +21,9 @@ final class MysqliMutationStore
     }
 
     /** @return array{status:int,payload:array<string,mixed>}|null */
-    public function begin(string $route, MutationIdentity $identity): ?array
+    public function begin(string $route, MutationIdentity $identity, bool $lockIdentity = true): ?array
     {
-        if ($identity->key !== null) {
+        if ($identity->key !== null && $lockIdentity) {
             $database = (string) $this->connection->query('SELECT DATABASE()')->fetch_row()[0];
             $name = hash('sha256', $database . ':' . $route . ':' . $identity->key);
             $stmt = $this->connection->prepare('SELECT GET_LOCK(?, 10)');
@@ -34,18 +35,12 @@ final class MysqliMutationStore
                 throw new RuntimeException('Sincronização em andamento. Tente novamente.');
             }
             $this->lock = $name;
-            $stmt = $this->connection->prepare('SELECT status_http, resposta_json, request_hash FROM sincronizacoes_idempotentes WHERE rota = ? AND chave_mutacao = ?');
-            $key = $identity->key;
-            $stmt->bind_param('ss', $route, $key);
-            $stmt->execute();
-            $row = $stmt->get_result()->fetch_assoc();
-            $stmt->close();
-            if ($row !== null) {
+        }
+        if ($identity->key !== null) {
+            $previous = $this->receipt($route, $identity);
+            if ($previous !== null) {
                 $this->release();
-                if ($row['request_hash'] === null || !hash_equals($row['request_hash'], $identity->fingerprint)) {
-                    throw new MutationConflict('Identificador já utilizado para outra operação.');
-                }
-                return ['status' => (int) $row['status_http'], 'payload' => json_decode($row['resposta_json'], true, 512, JSON_THROW_ON_ERROR)];
+                return $previous;
             }
         }
         Transaction::begin($this->connection);
@@ -53,24 +48,47 @@ final class MysqliMutationStore
         return null;
     }
 
+    /** @param array<string,mixed> $data */
+    public function lockExecutionScope(string $route, array $data): void
+    {
+        if (!in_array($route, ['jogos.put', 'lancar_resultado', 'ponto.post', 'ponto.put', 'ocorrencias.post',
+            'ocorrencias.put', 'ocorrencias_turmas.post', 'sincronizar_chaveamento'], true)) {
+            return;
+        }
+        $scopes = new MysqliRecoveryScope($this->connection);
+        $scope = $scopes->resolve($route, $data);
+        if ($scope !== null) {
+            $scopes->lock($scope['category']);
+        }
+    }
+
+    public function recordMatchSnapshot(MutationIdentity $identity): void
+    {
+        if ($this->begin('partidas.snapshot', $identity, false) !== null) {
+            return;
+        }
+        try {
+            $this->complete('partidas.snapshot', $identity, 200, ['success' => true]);
+        } finally {
+            $this->cancel();
+        }
+    }
+
     /** @param array<string,mixed>|null $expected */
     public function guardRecovery(string $route, string $body, ?array $expected): void
     {
         $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-        if ($route === 'lancar_resultado' || $route === 'jogos.put') {
+        if ($route === 'jogos.put') {
             $id = (int) ($data['id_jogo'] ?? 0);
             if ($id <= 0) {
                 $context = $data['_contexto_offline'] ?? [];
-                $modality = (int) ($data['id_modalidade'] ?? $context['modalidades_id_modalidade'] ?? 0);
-                $tag = (string) ($data['nome_jogo'] ?? $context['nome_jogo'] ?? '');
+                $modality = (int) ($context['modalidades_id_modalidade'] ?? $context['id_modalidade'] ?? 0);
+                $tag = trim((string) ($context['nome_jogo'] ?? ''));
                 $lookup = $this->connection->prepare('SELECT id_jogo FROM jogos WHERE modalidades_id_modalidade = ? AND nome_jogo = ? LIMIT 2 FOR UPDATE');
                 $lookup->bind_param('is', $modality, $tag);
                 $lookup->execute();
                 $games = $lookup->get_result()->fetch_all(MYSQLI_ASSOC);
                 $lookup->close();
-                if ($games === [] && $route === 'lancar_resultado') {
-                    return;
-                }
                 if (count($games) !== 1) {
                     throw new MutationConflict('O jogo temporário não possui correspondência única.');
                 }
@@ -94,9 +112,6 @@ final class MysqliMutationStore
         }
         if (in_array($row['status_jogo'] ?? '', ['Concluido', 'Finalizado'], true)) {
             throw new MutationConflict('Resultado já encerrado. A recuperação exige revisão do estado atual.');
-        }
-        if ($route === 'lancar_resultado') {
-            return;
         }
         if ($expected === null || !array_key_exists($fields[0], $expected) || ($route === 'ocorrencias.put' && !array_key_exists('descricao_ocorrencia', $expected))) {
             throw new MutationConflict('Arquivo sem estado anterior verificável. Revise o recurso no dispositivo original.');
@@ -123,6 +138,10 @@ final class MysqliMutationStore
         $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
         if (!is_array($data)) {
             throw new \InvalidArgumentException('O corpo deve ser um objeto JSON.');
+        }
+        $scope = (new MysqliRecoveryScope($this->connection))->resolve($route, $data);
+        if ($scope !== null) {
+            return $scope['edition'];
         }
         $gameId = (int) ($data['id_jogo'] ?? $data['jogos_id_jogo'] ?? 0);
         if ($gameId > 0) {
@@ -154,9 +173,9 @@ final class MysqliMutationStore
     }
 
     /** @return array{status:int,payload:array<string,mixed>}|null */
-    public function receipt(string $route, MutationIdentity $identity): ?array
+    public function receipt(string $route, MutationIdentity $identity, bool $current = false): ?array
     {
-        $stmt = $this->connection->prepare('SELECT status_http, resposta_json, request_hash FROM sincronizacoes_idempotentes WHERE rota = ? AND chave_mutacao = ?');
+        $stmt = $this->connection->prepare('SELECT status_http, resposta_json, request_hash FROM sincronizacoes_idempotentes WHERE rota = ? AND chave_mutacao = ?' . ($current ? ' FOR UPDATE' : ''));
         $key = $identity->key;
         $stmt->bind_param('ss', $route, $key);
         $stmt->execute();
