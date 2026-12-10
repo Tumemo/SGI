@@ -807,6 +807,14 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
             const cronogramaPrevia = document.getElementById('cronogramaPrevia');
             const cronogramaPreviaStatus = document.getElementById('cronogramaPreviaStatus');
             const cronogramaPreviaCorpo = document.getElementById('cronogramaPreviaCorpo');
+            const editor = document.getElementById('cronogramaEditarHorario');
+            const camposEditor = document.getElementById('cronogramaEditarCampos');
+            const partidaEditor = document.getElementById('cronogramaEditarPartida');
+            const dataEditor = document.getElementById('cronogramaEditarData');
+            const inicioEditor = document.getElementById('cronogramaEditarInicio');
+            const localEditor = document.getElementById('cronogramaEditarLocal');
+            const erroEditor = document.getElementById('cronogramaEditarErro');
+            let compromissoEmEdicao = null;
             const campoInscricaoInicio = document.getElementById('cronogramaInscricaoInicio');
             const campoInscricaoFim = document.getElementById('cronogramaInscricaoFim');
             const hoje = hojeISO();
@@ -819,6 +827,7 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                 cronogramaGeracao++;
                 cronogramaEmProgresso = false;
                 cronogramaEstadoConfiavel = false;
+                fecharEditor();
             });
 
             const camposGeracao = [
@@ -833,6 +842,12 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
             [campoInscricaoInicio, campoInscricaoFim].filter(Boolean).forEach((field) => {
                 pageScope.listen(field, 'input', () => { field.dataset.userEdited = 'true'; });
             });
+            const chaveCompromisso = (item) => `${item.id_modalidade}:${item.chave_tag}`;
+            const fecharEditor = () => {
+                compromissoEmEdicao = null;
+                if (editor) editor.hidden = true;
+            };
+
             const renderizarPrevia = () => {
                 if (!cronogramaPrevia || !cronogramaPreviaStatus || !cronogramaPreviaCorpo || !cronogramaEstado) return;
                 const draftIsCurrent = cronogramaRascunho
@@ -856,6 +871,8 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                 } else {
                     cronogramaPreviaStatus.textContent = 'A versão publicada está suspensa durante a revisão. Gere um rascunho novo para conferir os horários atualizados.';
                 }
+                const editavel = editor && draftIsCurrent && cronogramaRascunho.success === true
+                    && Boolean(cronogramaRascunho.id_rascunho);
                 cronogramaPreviaCorpo.replaceChildren();
                 if (commitments.length === 0) {
                     const empty = document.createElement('p');
@@ -879,7 +896,9 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                 table.className = 'table table-sm table-striped align-middle mb-0';
                 const head = document.createElement('thead');
                 const headerRow = document.createElement('tr');
-                ['Modalidade e etapa', 'Data e horário', 'Local'].forEach((label) => {
+                const labels = ['Modalidade e etapa', 'Data e horário', 'Local'];
+                if (editavel) labels.push('Ações');
+                labels.forEach((label) => {
                     const cell = document.createElement('th');
                     cell.scope = 'col';
                     cell.textContent = label;
@@ -887,7 +906,11 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                 });
                 head.append(headerRow);
                 const body = document.createElement('tbody');
-                commitments.forEach((item) => {
+                const ordenarPorHorario = (item) => `${item.data_compromisso || ''}T${item.inicio_compromisso || ''}`;
+                const grade = draftIsCurrent
+                    ? [...commitments].sort((first, second) => ordenarPorHorario(first).localeCompare(ordenarPorHorario(second)))
+                    : commitments;
+                grade.forEach((item) => {
                     const row = document.createElement('tr');
                     const modality = document.createElement('td');
                     const modalityName = item.nome_modalidade || modalities.get(Number(item.id_modalidade)) || `Modalidade ${Number(item.id_modalidade || 0)}`;
@@ -903,6 +926,17 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                     const local = document.createElement('td');
                     local.textContent = item.nome_local || locals.get(Number(item.id_local)) || `Local ${Number(item.id_local || 0)}`;
                     row.append(modality, when, local);
+                    if (editavel) {
+                        const action = document.createElement('td');
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'btn btn-outline-secondary btn-sm';
+                        button.dataset.editarCompromisso = chaveCompromisso(item);
+                        button.textContent = 'Editar';
+                        button.setAttribute('aria-label', `Editar horário e local de ${modality.textContent}`);
+                        action.append(button);
+                        row.append(action);
+                    }
                     body.append(row);
                 });
                 table.append(head, body);
@@ -915,6 +949,7 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
             const invalidarRascunho = (mensagem = '') => {
                 if (!cronogramaRascunho) return;
                 cronogramaRascunho = null;
+                fecharEditor();
                 cronogramaGeracao++;
                 if (mensagem && resumoCronograma) resumoCronograma.textContent = mensagem;
                 renderizarPrevia();
@@ -1019,7 +1054,11 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
 
                 if (preparar) preparar.disabled = indisponivel || !podeGerar();
                 if (gerar) gerar.disabled = indisponivel || !podeGerar();
-                if (botaoPublicar) botaoPublicar.disabled = indisponivel || !podeGerar() || !rascunhoAtual;
+                if (botaoPublicar) botaoPublicar.disabled = indisponivel || !podeGerar() || !rascunhoAtual || Boolean(compromissoEmEdicao);
+                if (camposEditor) camposEditor.disabled = indisponivel;
+                cronogramaPreviaCorpo?.querySelectorAll('[data-editar-compromisso]').forEach((button) => {
+                    button.disabled = indisponivel || !rascunhoAtual || Boolean(compromissoEmEdicao);
+                });
                 if (botaoAbrir) botaoAbrir.disabled = indisponivel || !publicado || liberado || inscricoesAbertas;
                 if (botaoFechar) botaoFechar.disabled = indisponivel || !publicado || liberado || (!inscricoesAbertas && !inscricoesFechadas);
                 if (botaoLiberar) botaoLiberar.disabled = indisponivel || !publicado || liberado || !inscricoesEncerradas;
@@ -1142,6 +1181,80 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                     }
                 }
             };
+            if (editor && cronogramaPreviaCorpo) {
+                const focarCompromisso = (key) => {
+                    [...cronogramaPreviaCorpo.querySelectorAll('[data-editar-compromisso]')]
+                        .find((button) => button.dataset.editarCompromisso === key)?.focus();
+                };
+                pageScope.listen(cronogramaPreviaCorpo, 'click', (event) => {
+                    const button = event.target.closest('[data-editar-compromisso]');
+                    if (!button || button.disabled || !cronogramaRascunho) return;
+                    const item = cronogramaRascunho.compromissos.find((row) => chaveCompromisso(row) === button.dataset.editarCompromisso);
+                    if (!item) return;
+                    compromissoEmEdicao = item;
+                    partidaEditor.textContent = button.closest('tr').firstElementChild.textContent;
+                    dataEditor.value = item.data_compromisso;
+                    dataEditor.min = cronogramaRascunho.janela?.data_inicio || '';
+                    dataEditor.max = cronogramaRascunho.janela?.data_fim || '';
+                    inicioEditor.value = item.inicio_compromisso;
+                    localEditor.replaceChildren(...locaisLista.map((local) => new Option(local.nome_local, local.id_local)));
+                    localEditor.value = String(item.id_local);
+                    erroEditor.textContent = '';
+                    editor.hidden = false;
+                    atualizarAcoes();
+                    dataEditor.focus();
+                });
+                pageScope.listen(document.getElementById('cronogramaEditarCancelar'), 'click', () => {
+                    if (!compromissoEmEdicao) return;
+                    const key = chaveCompromisso(compromissoEmEdicao);
+                    fecharEditor();
+                    atualizarAcoes();
+                    focarCompromisso(key);
+                });
+                pageScope.listen(editor, 'submit', async (event) => {
+                    event.preventDefault();
+                    if (cronogramaEmProgresso || !cronogramaEstadoConfiavel || !compromissoEmEdicao || !cronogramaRascunho) return;
+                    const proposta = cronogramaRascunho;
+                    const montagem = cronogramaMontagem;
+                    const key = chaveCompromisso(compromissoEmEdicao);
+                    const ajustes = proposta.ajustes.filter((item) => chaveCompromisso(item) !== key);
+                    ajustes.push({
+                        id_modalidade: compromissoEmEdicao.id_modalidade,
+                        chave_tag: compromissoEmEdicao.chave_tag,
+                        data_compromisso: dataEditor.value,
+                        inicio_compromisso: inicioEditor.value,
+                        id_local: Number(localEditor.value),
+                    });
+                    cronogramaEmProgresso = true;
+                    erroEditor.textContent = '';
+                    atualizarAcoes();
+                    let aplicado = false;
+                    try {
+                        const result = await enviarCronograma({
+                            acao: 'validar_ajustes',
+                            id_rascunho: proposta.id_rascunho,
+                            cronograma_versao: proposta.cronograma_versao,
+                            ajustes,
+                        });
+                        if (!pageScope.active || montagem !== cronogramaMontagem || proposta !== cronogramaRascunho) return;
+                        if (!Array.isArray(result.compromissos)) throw new Error('O servidor não retornou a grade ajustada.');
+                        cronogramaRascunho = { ...proposta, compromissos: result.compromissos, ajustes };
+                        fecharEditor();
+                        mostrarCronograma('Ajuste aplicado ao rascunho.');
+                        aplicado = true;
+                    } catch (error) {
+                        if (pageScope.active && montagem === cronogramaMontagem && proposta === cronogramaRascunho) {
+                            erroEditor.textContent = error.message;
+                        }
+                    } finally {
+                        if (pageScope.active && montagem === cronogramaMontagem) {
+                            cronogramaEmProgresso = false;
+                            atualizarAcoes();
+                            if (aplicado) focarCompromisso(key);
+                        }
+                    }
+                });
+            }
             if (preparar) pageScope.listen(preparar, 'click', async () => {
                 invalidarRascunho('As equipes foram atualizadas. Gere um rascunho novo antes de publicar.');
                 await executarMutacaoCronograma(
@@ -1155,6 +1268,7 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                 equipesPreparadasSessao = true;
                 const geracao = ++cronogramaGeracao;
                 const assinatura = assinaturaGeracao();
+                fecharEditor();
                 cronogramaEmProgresso = true;
                 atualizarAcoes();
                 try {
@@ -1176,6 +1290,7 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
                         pendencias: Array.isArray(result.pendencias) ? result.pendencias : [],
                         cronograma_versao: Number(result.cronograma_versao ?? cronogramaEstado.cronograma_versao ?? 0),
                         assinatura,
+                        ajustes: [],
                     };
                     renderizarPrevia();
                     const pendencias = Array.isArray(result.pendencias) ? result.pendencias.length : 0;
@@ -1199,9 +1314,14 @@ window.SGIPage.mount("eventos/configurar-agenda", function (pageConfig, pageScop
             });
             if (botaoPublicar) pageScope.listen(botaoPublicar, 'click', async () => {
                 const proposta = cronogramaRascunho;
-                if (!proposta || proposta.assinatura !== assinaturaGeracao()) return;
+                if (!proposta || compromissoEmEdicao || proposta.assinatura !== assinaturaGeracao()) return;
                 await executarMutacaoCronograma(
-                    () => enviarCronograma({ acao: 'publicar', cronograma_versao: proposta.cronograma_versao, compromissos: proposta.compromissos, nos: proposta.nos }),
+                    () => enviarCronograma({
+                        acao: 'publicar',
+                        id_rascunho: proposta.id_rascunho,
+                        cronograma_versao: proposta.cronograma_versao,
+                        ajustes: proposta.ajustes,
+                    }),
                     'Cronograma publicado. Defina a janela e abra as inscrições quando estiver pronto.',
                     () => invalidarRascunho(),
                 );

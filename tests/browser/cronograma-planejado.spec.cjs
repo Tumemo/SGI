@@ -21,6 +21,8 @@ async function instalarRotasDoPainel(page, state, { failures = [], invalidGenera
     const posts = [];
     let generations = 0;
     let failNextStateRead = false;
+    let currentCommitments = [];
+    let currentNodes = [];
     await page.route('**/api/v1/modalidades*', (route) => route.fulfill({
         contentType: 'application/json',
         body: JSON.stringify([{
@@ -34,7 +36,10 @@ async function instalarRotasDoPainel(page, state, { failures = [], invalidGenera
     }));
     await page.route('**/api/v1/locais*', (route) => route.fulfill({
         contentType: 'application/json',
-        body: JSON.stringify({ data: [{ id_local: 91001, nome_local: 'Quadra fixture', disponivel_local: '1', status_local: '1' }] }),
+        body: JSON.stringify({ data: [
+            { id_local: 91001, nome_local: 'Quadra fixture', disponivel_local: '1', status_local: '1' },
+            { id_local: 91002, nome_local: 'Quadra B', disponivel_local: '1', status_local: '1' },
+        ] }),
     }));
     await page.route('**/api/v1/jogos*', (route) => route.fulfill({ contentType: 'application/json', body: '[]' }));
     await page.route('**/api/v1/cronograma*', async (route) => {
@@ -81,13 +86,33 @@ async function instalarRotasDoPainel(page, state, { failures = [], invalidGenera
                 result = {
                     success: true,
                     cronograma_versao: state.cronograma_versao,
-                    nos: [{ id_modalidade: 91001, chave_tag: `PL:91001:1:MM:2:0:N`, tipo_no: 'normal', equipe_ids: [1, 2] }],
-                    compromissos: [{ id_modalidade: 91001, id_equipe: 1, chave_tag: 'PL:91001:1:MM:2:0:N', id_local: 91001 }],
+                    id_rascunho: `rascunho-${generations}`,
+                    nos: [{ id_modalidade: 91001, chave_tag: 'PL:91001:1:MM:2:0:N', tipo_no: 'normal', equipe_ids: [1, 2] }],
+                    compromissos: [{
+                        id_modalidade: 91001, id_equipe: 1, chave_tag: 'PL:91001:1:MM:2:0:N', id_local: 91001,
+                        data_compromisso: '2032-09-01', inicio_compromisso: '08:00:00', termino_compromisso: '08:20:00',
+                    }],
                     pendencias: [],
                 };
+                currentNodes = result.nos;
+                currentCommitments = result.compromissos;
             }
+        } else if (body.acao === 'validar_ajustes') {
+            const [edit] = body.ajustes;
+            if (edit.inicio_compromisso.startsWith('10:00')) {
+                await route.fulfill({
+                    status: 422, contentType: 'application/json',
+                    body: JSON.stringify({ success: false, message: 'A reserva Treino ocupa o local deste compromisso.' }),
+                });
+                return;
+            }
+            currentCommitments = [{ ...currentCommitments[0], ...edit, termino_compromisso: '11:20:00' }];
+            result.compromissos = currentCommitments;
         } else if (body.acao === 'publicar') {
             expect(body.cronograma_versao).toBe(state.cronograma_versao);
+            expect(body.id_rascunho).toBe(`rascunho-${generations}`);
+            state.compromissos = currentCommitments;
+            state.nos = currentNodes;
             state.cronograma_status = 'publicado';
             state.cronograma_versao++;
             state.versao_publicada = state.cronograma_versao;
@@ -223,7 +248,8 @@ test('pendências e alterações invalidam a proposta e a publicação sobrevive
 
     const publish = posts.find((item) => item.acao === 'publicar');
     expect(publish.cronograma_versao).toBe(0);
-    expect(publish.nos).toHaveLength(1);
+    expect(publish.id_rascunho).toBe('rascunho-7');
+    expect(publish.ajustes).toEqual([]);
     expect(posts.filter((item) => item.acao === 'publicar')).toHaveLength(1);
 });
 
@@ -303,4 +329,71 @@ test('uma resposta de geração atrasada não altera a página depois da desativ
     await expect(page.locator('#cronogramaPlanejadoResumo')).toHaveText(resumoAntes);
     await expect(page.locator('#cronogramaPublicar')).toBeDisabled();
     expect(posts.filter((item) => item.acao === 'gerar_rascunho')).toHaveLength(1);
+});
+
+
+test('admin corrige um conflito e publica a data, o horário e o local ajustados', async ({ page }) => {
+    const idInterclasse = await entrarComoAdmin(page);
+    const state = {
+        id_interclasse: idInterclasse,
+        cronograma_status: 'rascunho',
+        inscricoes_status: 'fechadas',
+        cronograma_versao: 0,
+        versao_publicada: null,
+        operacao_liberada: '0',
+        modalidades: [{ id_modalidade: 91001, nome_modalidade: 'Futsal planejado fixture' }],
+        compromissos: [],
+        nos: [],
+    };
+    const posts = await instalarRotasDoPainel(page, state);
+    await page.goto(`edicoes/agenda?id=${idInterclasse}`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#cronogramaGerar').click();
+    await page.getByRole('button', { name: /Editar horário e local/ }).click();
+    const editor = page.locator('#cronogramaEditarHorario');
+    const grade = page.locator('#cronogramaPreviaCorpo');
+    await expect(editor.getByLabel('Data')).toBeFocused();
+    await expect(page.locator('#cronogramaPublicar')).toBeDisabled();
+
+    await editor.getByLabel('Data').fill('2032-09-02');
+    await editor.getByLabel('Hora de início').fill('10:00');
+    await editor.getByLabel('Local', { exact: true }).selectOption({ label: 'Quadra B' });
+    await editor.getByRole('button', { name: 'Aplicar ajuste' }).click();
+    await expect(editor.getByRole('alert')).toContainText('A reserva Treino');
+    await expect(grade).toContainText('01/09/2032 · 08:00–08:20');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await editor.getByLabel('Hora de início').fill('11:00');
+    await editor.getByRole('button', { name: 'Aplicar ajuste' }).click();
+    await expect(editor).toBeHidden();
+    await expect(grade).toContainText('02/09/2032 · 11:00–11:20');
+    await expect(grade).toContainText('Quadra B');
+    await expect(page.getByRole('button', { name: /Editar horário e local/ })).toBeFocused();
+
+    await page.locator('#cronogramaPublicar').click();
+    await expect(page.locator('#cronogramaPlanejadoStatus')).toContainText('publicado');
+    await expect(grade).toContainText('02/09/2032 · 11:00–11:20');
+    await expect(page.getByRole('button', { name: /Editar horário e local/ })).toHaveCount(0);
+    expect(posts.find(({ acao }) => acao === 'publicar').ajustes).toEqual([
+        { id_modalidade: 91001, chave_tag: 'PL:91001:1:MM:2:0:N', data_compromisso: '2032-09-02', inicio_compromisso: '11:00', id_local: 91002 },
+    ]);
+});
+
+test('colaborador vê a prévia do rascunho sem os controles de edição', async ({ page }) => {
+    const login = await page.request.post('api/v1/login', { data: { matricula: 'colab', senha: '123' } });
+    expect(login.ok()).toBeTruthy();
+    expect((await login.json()).status).toBe('sucesso');
+    const editions = await page.request.get('api/v1/edicoes?regulamento=true');
+    const active = (await editions.json()).find((item) => String(item.status_interclasse) === '1');
+    const state = {
+        id_interclasse: Number(active.id_interclasse), cronograma_status: 'rascunho', inscricoes_status: 'fechadas',
+        cronograma_versao: 0, versao_publicada: null, operacao_liberada: '0',
+        modalidades: [{ id_modalidade: 91001, nome_modalidade: 'Futsal planejado fixture' }], compromissos: [], nos: [],
+    };
+    await instalarRotasDoPainel(page, state);
+    await page.goto(`edicoes/agenda?id=${state.id_interclasse}`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#cronogramaGerar').click();
+    await expect(page.locator('#cronogramaPreviaCorpo')).toContainText('Futsal planejado fixture');
+    await expect(page.locator('#cronogramaPublicar')).toBeEnabled();
+    await expect(page.getByRole('button', { name: /Editar horário e local/ })).toHaveCount(0);
+    await expect(page.locator('#cronogramaEditarHorario')).toHaveCount(0);
 });

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Competicoes\Application;
 
+use App\Modules\Competicoes\Domain\CronogramaDraftEdits;
 use App\Modules\Competicoes\Domain\CronogramaRepository;
 use InvalidArgumentException;
 
@@ -52,6 +53,38 @@ final class CronogramaService
             throw new InvalidArgumentException('Edição e usuário são obrigatórios.');
         }
         return $this->repository->generateDraft($editionId, $userId, $options);
+    }
+
+    /**
+     * @param array<string,mixed> $draft
+     * @param array<string,mixed> $data
+     * @return array<string,mixed>
+     */
+    public function processarRascunho(int $editionId, int $userId, array $draft, array $data, bool $publish): array
+    {
+        $revision = $this->revision($data);
+        if ($revision !== $draft['cronograma_versao']) {
+            throw new InvalidArgumentException('A revisão do rascunho mudou. Gere um novo rascunho.');
+        }
+
+        // Clientes existentes podem enviar a proposta original junto à publicação.
+        foreach (['compromissos', 'nos'] as $field) {
+            if (array_key_exists($field, $data) && $data[$field] !== $draft[$field]) {
+                throw new InvalidArgumentException('Use os ajustes de horário e local para alterar a proposta original.');
+            }
+        }
+        $edits = $data['ajustes'] ?? [];
+        if (!is_array($edits) || !array_is_list($edits) || array_filter($edits, static fn (mixed $edit): bool => !is_array($edit)) !== []) {
+            throw new InvalidArgumentException('A lista de ajustes do rascunho é inválida.');
+        }
+
+        $items = CronogramaDraftEdits::apply($draft, $edits);
+        if ($publish) {
+            return $this->repository->publish($editionId, $userId, $revision, $items, $draft['nos']);
+        }
+
+        $this->repository->validateDraft($editionId, $revision, $items, $draft['nos']);
+        return ['success' => true, 'compromissos' => $items];
     }
 
     /** @param array<string,mixed> $data @return array<string,mixed> */

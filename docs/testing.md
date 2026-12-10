@@ -207,3 +207,17 @@ contextos Chromium autenticados, persistência HTTP real, perda induzida da resp
 após a gravação e reimportação do arquivo. A integração de placar confere o endpoint
 de recibos, autenticação, CSRF e isolamento por operador. `AtomicMutationTest`
 confere o recibo persistido sem executar novamente a operação.
+
+### Testes focais da edição do rascunho
+
+Execute o comando abaixo na raiz do projeto em Linux ou macOS.
+
+```sh
+sh tools/test-docker.sh --database mariadb --cronograma-rascunho
+```
+
+Esse perfil seleciona as regras unitárias do cronograma, o cenário HTTP
+`CronogramaRascunhoTest` e o spec de navegador `cronograma-planejado.spec.cjs`.
+O executor prepara o banco descartável e registra o manifesto, as durações da
+integração, o resultado do Playwright e os logs do servidor em
+`test-results/docker-<execução>/`.

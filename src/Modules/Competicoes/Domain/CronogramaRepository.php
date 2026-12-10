@@ -15,6 +15,9 @@ interface CronogramaRepository
     /** @param array<string,mixed> $options @return array<string,mixed> */
     public function generateDraft(int $editionId, int $userId, array $options): array;
 
+    /** @param list<array<string,mixed>> $commitments @param list<array<string,mixed>> $nodes */
+    public function validateDraft(int $editionId, int $expectedRevision, array $commitments, array $nodes): void;
+
     /** @param list<array<string,mixed>> $commitments @param list<array<string,mixed>> $nodes @return array<string,mixed> */
     public function publish(int $editionId, int $userId, int $expectedRevision, array $commitments, array $nodes = []): array;
 

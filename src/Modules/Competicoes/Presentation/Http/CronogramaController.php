@@ -11,6 +11,8 @@ use App\Shared\Http\Response;
 
 final class CronogramaController
 {
+    private const DRAFT_SESSION_KEY = '_sgi_cronograma_rascunho';
+
     public function __construct(private readonly CronogramaService $service)
     {
     }
@@ -47,7 +49,10 @@ final class CronogramaController
         if (!in_array($request->method(), ['POST', 'PUT'], true)) {
             return Response::json(['success' => false, 'message' => 'Método não permitido.'], 405);
         }
-        if (($denied = AccessGuard::authorize([0, 1])) !== null) {
+        $action = (string) ($data['acao'] ?? 'estado');
+        $adjustments = $data['ajustes'] ?? [];
+        $requiresAdmin = $action === 'validar_ajustes' || ($action === 'publicar' && $adjustments !== []);
+        if (($denied = AccessGuard::authorize($requiresAdmin ? [0] : [0, 1])) !== null) {
             return $denied;
         }
         if (($denied = $this->authorizeEdition($edition)) !== null) {
@@ -55,11 +60,10 @@ final class CronogramaController
         }
         try {
             $userId = (int) ($_SESSION['id_usuario'] ?? $_SESSION['id'] ?? 0);
-            $action = (string) ($data['acao'] ?? 'estado');
             $result = match ($action) {
                 'preparar_equipes' => $this->service->preparar($edition, $userId),
-                'gerar_rascunho' => $this->service->gerar($edition, $userId, $data),
-                'publicar' => $this->service->publicar($edition, $userId, $data),
+                'gerar_rascunho' => $this->generateDraft($edition, $userId, $data),
+                'validar_ajustes', 'publicar' => $this->processDraft($edition, $userId, $data, $action === 'publicar'),
                 'abrir_inscricoes' => $this->service->abrir($edition, $userId, $data),
                 'encerrar_inscricoes' => $this->service->fechar($edition, $userId, $data),
                 'liberar_operacao' => $this->service->liberar($edition, $userId, $data),
@@ -67,6 +71,10 @@ final class CronogramaController
                 'materializar_no' => $this->service->materializar($edition, $userId, $data),
                 default => throw new \InvalidArgumentException('Ação de cronograma inválida.'),
             };
+            if (in_array($action, ['publicar', 'preparar_equipes', 'revisar'], true)
+                && ($_SESSION[self::DRAFT_SESSION_KEY]['edition'] ?? null) === $edition) {
+                unset($_SESSION[self::DRAFT_SESSION_KEY]);
+            }
             return Response::json($result);
         } catch (\InvalidArgumentException $exception) {
             return Response::json(['success' => false, 'code' => 'CRONOGRAMA_INVALIDO', 'message' => $exception->getMessage()], 422);
@@ -74,6 +82,34 @@ final class CronogramaController
             error_log('Falha ao processar cronograma: ' . $exception->getMessage());
             return Response::json(['success' => false, 'code' => 'CRONOGRAMA_ERRO', 'message' => 'Não foi possível processar o cronograma.'], 500);
         }
+    }
+
+    /** @param array<string,mixed> $data @return array<string,mixed> */
+    private function generateDraft(int $edition, int $userId, array $data): array
+    {
+        $draft = $this->service->gerar($edition, $userId, $data);
+        unset($_SESSION[self::DRAFT_SESSION_KEY]);
+        if ($draft['success'] === true) {
+            $draft['id_rascunho'] = bin2hex(random_bytes(16));
+            $_SESSION[self::DRAFT_SESSION_KEY] = ['edition' => $edition, 'user' => $userId, 'draft' => $draft];
+        }
+        unset($draft['descansos']);
+        return $draft;
+    }
+
+    /** @param array<string,mixed> $data @return array<string,mixed> */
+    private function processDraft(int $edition, int $userId, array $data, bool $publish): array
+    {
+        $saved = $_SESSION[self::DRAFT_SESSION_KEY] ?? null;
+        $token = $data['id_rascunho'] ?? null;
+        $legacy = $publish && $token === null && ($data['ajustes'] ?? []) === []
+            && isset($data['compromissos'], $data['nos']);
+        if ($saved === null || $saved['edition'] !== $edition || $saved['user'] !== $userId
+            || (!$legacy && $token !== $saved['draft']['id_rascunho'])) {
+            throw new \InvalidArgumentException('Rascunho indisponível nesta sessão. Gere um novo rascunho.');
+        }
+
+        return $this->service->processarRascunho($edition, $userId, $saved['draft'], $data, $publish);
     }
 
     private function authorizeEdition(int $edition): ?Response

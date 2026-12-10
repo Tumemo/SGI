@@ -184,6 +184,31 @@ $nivelUsuarioAgenda = (int)($_SESSION['nivel'] ?? -1);
             <section id="cronogramaPrevia" class="mt-3 p-3 rounded border bg-body-tertiary d-none" aria-labelledby="cronogramaPreviaTitulo" aria-live="polite">
                 <h3 id="cronogramaPreviaTitulo" class="h6 fw-semibold mb-1">Prévia da grade</h3>
                 <p id="cronogramaPreviaStatus" class="small text-body-secondary mb-2"></p>
+                <?php if ($nivelUsuarioAgenda === 0): ?>
+                    <form id="cronogramaEditarHorario" class="border rounded p-3 mb-3" hidden>
+                        <h4 class="h6" id="cronogramaEditarTitulo">Editar horário e local</h4>
+                        <p id="cronogramaEditarPartida" class="small mb-2"></p>
+                        <fieldset id="cronogramaEditarCampos" class="row g-2 align-items-end" aria-labelledby="cronogramaEditarTitulo" aria-describedby="cronogramaEditarPartida">
+                            <div class="col-12 col-sm-4">
+                                <label for="cronogramaEditarData" class="form-label">Data</label>
+                                <input type="date" id="cronogramaEditarData" class="form-control" required>
+                            </div>
+                            <div class="col-12 col-sm-4">
+                                <label for="cronogramaEditarInicio" class="form-label">Hora de início</label>
+                                <input type="time" id="cronogramaEditarInicio" class="form-control" step="1" required>
+                            </div>
+                            <div class="col-12 col-sm-4">
+                                <label for="cronogramaEditarLocal" class="form-label">Local</label>
+                                <select id="cronogramaEditarLocal" class="form-select" required></select>
+                            </div>
+                            <div class="col-12 d-flex flex-wrap gap-2">
+                                <button type="submit" class="btn btn-primary btn-sm">Aplicar ajuste</button>
+                                <button type="button" id="cronogramaEditarCancelar" class="btn btn-outline-secondary btn-sm">Cancelar</button>
+                            </div>
+                        </fieldset>
+                        <p id="cronogramaEditarErro" class="small text-danger mb-0" role="alert"></p>
+                    </form>
+                <?php endif; ?>
                 <div id="cronogramaPreviaCorpo" class="table-responsive"></div>
             </section>
         </div>

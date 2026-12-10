@@ -182,14 +182,20 @@ final class MysqliCronogramaRepository implements CronogramaRepository
         try {
             $cursor = new \DateTimeImmutable($startDate . ' ' . $startTime);
             $lastDate = new \DateTimeImmutable($endDate . ' ' . $endTime);
-            new \DateTimeImmutable('2000-01-01 ' . $startTime);
-            new \DateTimeImmutable('2000-01-01 ' . $endTime);
+            $dayStart = new \DateTimeImmutable('2000-01-01 ' . $startTime);
+            $dayEnd = new \DateTimeImmutable('2000-01-01 ' . $endTime);
         } catch (\Throwable) {
             throw new InvalidArgumentException('A janela da agenda é inválida.');
         }
         if ($cursor >= $lastDate) {
             throw new InvalidArgumentException('A janela da agenda deve ter início anterior ao fim.');
         }
+        $window = [
+            'data_inicio' => $cursor->format('Y-m-d'),
+            'data_fim' => $lastDate->format('Y-m-d'),
+            'hora_inicio' => $dayStart->format('H:i:s'),
+            'hora_fim' => $dayEnd->format('H:i:s'),
+        ];
         $durationDefault = $this->positiveOption($options['duracao_min'] ?? 30, 'A duração padrão');
         $gapDefault = $this->nonNegativeOption($options['intervalo_min'] ?? 10, 'O intervalo padrão');
         $localIds = $this->planningLocalIds($editionId, $options['id_locais'] ?? []);
@@ -274,7 +280,24 @@ final class MysqliCronogramaRepository implements CronogramaRepository
             ];
             $occupied[] = ['data' => $date, 'inicio' => $start, 'termino' => $end, 'local' => $local];
         }
-        return ['success' => $pendencias === [], 'cronograma_versao' => (int) $edition['cronograma_versao'], 'compromissos' => $commitments, 'nos' => $nodes, 'pendencias' => $pendencias];
+        return [
+            'success' => $pendencias === [],
+            'cronograma_versao' => (int) $edition['cronograma_versao'],
+            'compromissos' => $commitments,
+            'nos' => $nodes,
+            'pendencias' => $pendencias,
+            'janela' => $window,
+            'descansos' => array_column($modalities, 'descanso_min', 'id_modalidade'),
+        ];
+    }
+
+    public function validateDraft(int $editionId, int $expectedRevision, array $commitments, array $nodes): void
+    {
+        $edition = $this->lockEditionForRead($editionId);
+        $this->assertRevision($edition, $expectedRevision);
+        $this->assertDraftIsEditable($edition);
+        $this->validateCommitments($editionId, $this->activePlanningModalities($editionId), $commitments, $nodes);
+        $this->assertNoExternalCommitmentConflicts($editionId, $commitments, false);
     }
 
     public function publish(int $editionId, int $userId, int $expectedRevision, array $commitments, array $nodes = []): array
@@ -283,10 +306,8 @@ final class MysqliCronogramaRepository implements CronogramaRepository
         try {
             $edition = $this->lockEdition($editionId);
             $this->assertRevision($edition, $expectedRevision);
-            if ((string) $edition['inscricoes_status'] !== 'fechadas' || !in_array((string) $edition['cronograma_status'], [CronogramaRules::RASCUNHO, CronogramaRules::REVISAO], true)) {
-                throw new InvalidArgumentException('Feche as inscrições e mantenha o cronograma em rascunho ou revisão antes de publicar.');
-            }
-            $modalities = $this->all('SELECT m.id_modalidade, m.nome_modalidade, m.categorias_id_categoria, mp.equipes_planejadas, mp.min_inscritos_equipe, mp.max_inscritos_equipe, mp.formato_participacao FROM modalidades m LEFT JOIN modalidade_planejamentos mp ON mp.id_modalidade = m.id_modalidade WHERE m.interclasses_id_interclasse = ? AND m.status_modalidade = \'1\'', 'i', [$editionId]);
+            $this->assertDraftIsEditable($edition);
+            $modalities = $this->activePlanningModalities($editionId);
             if ($modalities === []) {
                 throw new InvalidArgumentException('Cadastre ao menos uma modalidade ativa.');
             }
@@ -318,6 +339,21 @@ final class MysqliCronogramaRepository implements CronogramaRepository
             Transaction::rollback($this->connection);
             throw $exception;
         }
+    }
+
+    /** @param array<string,mixed> $edition */
+    private function assertDraftIsEditable(array $edition): void
+    {
+        if ((string) $edition['inscricoes_status'] !== 'fechadas' || (int) $edition['operacao_liberada'] === 1
+            || !in_array((string) $edition['cronograma_status'], [CronogramaRules::RASCUNHO, CronogramaRules::REVISAO], true)) {
+            throw new InvalidArgumentException('O cronograma precisa estar em rascunho ou revisão, com as inscrições fechadas.');
+        }
+    }
+
+    /** @return list<array<string,mixed>> */
+    private function activePlanningModalities(int $editionId): array
+    {
+        return $this->all('SELECT m.id_modalidade, m.nome_modalidade, m.categorias_id_categoria, mp.equipes_planejadas, mp.min_inscritos_equipe, mp.max_inscritos_equipe, mp.formato_participacao FROM modalidades m LEFT JOIN modalidade_planejamentos mp ON mp.id_modalidade = m.id_modalidade WHERE m.interclasses_id_interclasse = ? AND m.status_modalidade = \'1\'', 'i', [$editionId]);
     }
 
     public function openRegistrations(int $editionId, int $userId, int $expectedRevision, ?string $opening, ?string $closing): array
@@ -1296,7 +1332,12 @@ final class MysqliCronogramaRepository implements CronogramaRepository
                 }
                 $margin = $sameLocal ? 10 : 0;
                 if (($sameTeam || $sameLocal) && CronogramaRules::schedulesConflict($first, $second, $margin)) {
-                    throw new InvalidArgumentException('O cronograma possui conflito de equipe ou local entre compromissos.');
+                    throw new InvalidArgumentException(sprintf(
+                        'O cronograma possui conflito de equipe ou local entre compromissos de %s e %s, no dia %s.',
+                        $first['inicio_compromisso'] ?? $first['inicio'] ?? '',
+                        $second['inicio_compromisso'] ?? $second['inicio'] ?? '',
+                        $first['data_compromisso'] ?? $first['data'] ?? '',
+                    ));
                 }
             }
         }
@@ -1343,8 +1384,12 @@ final class MysqliCronogramaRepository implements CronogramaRepository
     }
 
     /** @param list<array<string,mixed>> $items */
-    private function assertNoExternalCommitmentConflicts(int $editionId, array $items): void
+    private function assertNoExternalCommitmentConflicts(int $editionId, array $items, bool $lock = true): void
     {
+        $lockClause = $lock ? ' FOR UPDATE' : '';
+        if (!$lock) {
+            $this->planningLocalIds($editionId, array_column($items, 'id_local'));
+        }
         foreach ($items as $item) {
             $date = trim((string) ($item['data_compromisso'] ?? $item['data'] ?? ''));
             $start = trim((string) ($item['inicio_compromisso'] ?? $item['inicio'] ?? ''));
@@ -1354,14 +1399,16 @@ final class MysqliCronogramaRepository implements CronogramaRepository
                 throw new InvalidArgumentException('Compromisso do cronograma inválido. Gere um novo rascunho.');
             }
             CronogramaRules::overlap($date, $start, $end, $date, $start, $end);
-            MysqliLocalScheduleGuard::assertLocalBelongsToEdition($this->connection, $local, $editionId);
-            $reservation = $this->one("SELECT id_reserva AS id, chave_tag AS nome FROM agenda_reservas WHERE id_interclasse = ? AND data_reserva = ? AND id_local = ? AND ? < ADDTIME(termino_reserva, '00:10:00') AND ADDTIME(?, '00:10:00') > inicio_reserva LIMIT 1 FOR UPDATE", 'isiss', [$editionId, $date, $local, $start, $end]);
-            if ($reservation !== null) {
-                throw new InvalidArgumentException('Uma reserva independente ocupa este local e horário. Atualize a agenda e gere um novo rascunho.');
+            if ($lock) {
+                MysqliLocalScheduleGuard::assertLocalBelongsToEdition($this->connection, $local, $editionId);
             }
-            $game = $this->one("SELECT j.id_jogo AS id, j.nome_jogo AS nome FROM jogos j INNER JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade WHERE m.interclasses_id_interclasse = ? AND DATE(j.data_jogo) = ? AND j.locais_id_local = ? AND ? < ADDTIME(j.termino_jogo, '00:10:00') AND ADDTIME(?, '00:10:00') > j.inicio_jogo LIMIT 1 FOR UPDATE", 'isiss', [$editionId, $date, $local, $start, $end]);
+            $reservation = $this->one("SELECT id_reserva AS id, chave_tag AS nome FROM agenda_reservas WHERE id_interclasse = ? AND data_reserva = ? AND id_local = ? AND ? < ADDTIME(termino_reserva, '00:10:00') AND ADDTIME(?, '00:10:00') > inicio_reserva LIMIT 1" . $lockClause, 'isiss', [$editionId, $date, $local, $start, $end]);
+            if ($reservation !== null) {
+                throw new InvalidArgumentException(sprintf('Uma reserva independente (%s) ocupa o local do compromisso de %s às %s.', $reservation['nome'], $date, $start));
+            }
+            $game = $this->one("SELECT j.id_jogo AS id, j.nome_jogo AS nome FROM jogos j INNER JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade WHERE m.interclasses_id_interclasse = ? AND DATE(j.data_jogo) = ? AND j.locais_id_local = ? AND ? < ADDTIME(j.termino_jogo, '00:10:00') AND ADDTIME(?, '00:10:00') > j.inicio_jogo LIMIT 1" . $lockClause, 'isiss', [$editionId, $date, $local, $start, $end]);
             if ($game !== null) {
-                throw new InvalidArgumentException('Um jogo existente ocupa este local e horário. Atualize a agenda e gere um novo rascunho.');
+                throw new InvalidArgumentException(sprintf('Um jogo existente (%s) ocupa o local do compromisso de %s às %s.', $game['nome'], $date, $start));
             }
         }
     }

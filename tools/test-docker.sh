@@ -9,6 +9,7 @@ skip_quality=0
 include_visual=0
 skip_browser=0
 simulation_only=0
+draft_only=0
 keep=0
 
 while [ "$#" -gt 0 ]; do
@@ -37,6 +38,11 @@ while [ "$#" -gt 0 ]; do
             simulation_only=1
             shift
             ;;
+        --cronograma-rascunho)
+            draft_only=1
+            skip_quality=1
+            shift
+            ;;
         --keep)
             keep=1
             shift
@@ -47,6 +53,11 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+if [ "$draft_only" -eq 1 ] && { [ "$simulation_only" -eq 1 ] || [ "$skip_browser" -eq 1 ] || [ "$include_visual" -eq 1 ]; }; then
+    echo 'O perfil --cronograma-rascunho executa somente os testes focais unitários, HTTP e de navegador.' >&2
+    exit 2
+fi
 
 case "$database" in
     mariadb) database_image=mariadb:10.11 ;;
@@ -87,7 +98,10 @@ export SGI_BROWSER_OUTPUT_DIR=/app/tests/browser/test-results
 export SGI_BROWSER_REPORT_DIR=/app/tests/browser/playwright-report
 export SGI_BROWSER_JSON_REPORT=/app/test-results/browser-playwright.json
 export SGI_INDIVIDUAL_BROWSER=1
-if [ "$simulation_only" -eq 1 ]; then
+if [ "$draft_only" -eq 1 ]; then
+    export SGI_TEST_INTEGRATION_SCENARIO=CronogramaRascunhoTest
+    export SGI_TEST_DEFER_SIMULATION=0
+elif [ "$simulation_only" -eq 1 ]; then
     export SGI_TEST_INTEGRATION_SCENARIO=FullInterclasseSimulationTest
     export SGI_TEST_DEFER_SIMULATION=0
 else
@@ -142,9 +156,9 @@ write_manifest() {
     fi
     integration_scenario_filter=false
     if [ -n "${SGI_TEST_INTEGRATION_SCENARIO:-}" ]; then integration_scenario_filter=true; fi
-    printf '{"schema_version":1,"run_id":"%s","runner":"docker-compose-shell","database":"%s","database_image":"%s","php_version":"%s","revision":"%s","working_tree_dirty":%s,"started_at_utc":"%s","finished_at_utc":"%s","duration_seconds":%s,"exit_code":%s,"selection":{"quality":%s,"integration":%s,"integration_scenario_filter":%s,"simulation_only":%s,"simulation_portal_browser":%s,"browser":%s,"visual":%s,"environment_kept":%s},"integration_timings_json":"%s/integration-timings.json","simulation_integration_timings_json":"%s/simulation-integration-timings.json","playwright_json":%s,"steps":%s}\n' \
+    printf '{"schema_version":1,"run_id":"%s","runner":"docker-compose-shell","database":"%s","database_image":"%s","php_version":"%s","revision":"%s","working_tree_dirty":%s,"started_at_utc":"%s","finished_at_utc":"%s","duration_seconds":%s,"exit_code":%s,"selection":{"draft_only":%s,"quality":%s,"integration":%s,"integration_scenario_filter":%s,"simulation_only":%s,"simulation_portal_browser":%s,"browser":%s,"visual":%s,"environment_kept":%s},"integration_timings_json":"%s/integration-timings.json","simulation_integration_timings_json":"%s/simulation-integration-timings.json","playwright_json":%s,"steps":%s}\n' \
         "$run_id" "$database" "$database_image" "$php_version" "$revision" "$dirty" "$run_started_at" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$duration" "$manifest_status" \
-        "$([ "$skip_quality" -eq 0 ] && echo true || echo false)" "$([ "$simulation_only" -eq 0 ] && echo true || echo false)" "$integration_scenario_filter" "$([ "$simulation_only" -eq 1 ] && echo true || echo false)" "$([ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$include_visual" -eq 1 ] && echo true || echo false)" "$([ "$keep" -eq 1 ] && echo true || echo false)" \
+        "$([ "$draft_only" -eq 1 ] && echo true || echo false)" "$([ "$skip_quality" -eq 0 ] && echo true || echo false)" "$([ "$simulation_only" -eq 0 ] && echo true || echo false)" "$integration_scenario_filter" "$([ "$simulation_only" -eq 1 ] && echo true || echo false)" "$([ "$draft_only" -eq 0 ] && [ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$skip_browser" -eq 0 ] && echo true || echo false)" "$([ "$include_visual" -eq 1 ] && echo true || echo false)" "$([ "$keep" -eq 1 ] && echo true || echo false)" \
         "$results_directory" "$results_directory" "$reports_json" "$steps_json" \
         > "$results_directory/run-manifest.json"
 }
@@ -187,6 +201,13 @@ if [ "$skip_quality" -eq 0 ]; then
     run_step 'quality' compose run --rm --no-deps quality
 fi
 run_step 'server and database startup' compose up -d --wait db app
+if [ "$draft_only" -eq 1 ]; then
+    run_step 'cronograma rascunho unit' compose run --rm --no-deps integration composer test:unit -- --filter 'Cronograma(Rules|BracketPlanner|DraftEdits)Test'
+    run_step 'cronograma rascunho HTTP' compose run --rm --no-deps integration
+    run_step 'cronograma rascunho browser' compose run --rm --no-deps browser npm --prefix tests/browser test -- --project=database cronograma-planejado.spec.cjs
+    exit 0
+fi
+
 if [ "$simulation_only" -eq 0 ]; then
     run_step 'integration' compose run --rm --no-deps integration
 fi

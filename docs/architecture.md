@@ -175,6 +175,12 @@ reescrita. A abertura fria offline continua fora do contrato: resultados já
 enfileirados permanecem intactos e a revisão só pode ser reconhecida após
 reconexão.
 
+### Ajustes do rascunho
+
+O último rascunho completo gerado fica na sessão autenticada, vinculado ao usuário, à edição e à revisão. Em `POST /api/v1/cronograma`, a ação `validar_ajustes` recebe `id_rascunho`, `cronograma_versao` e uma lista `ajustes` identificada por modalidade e chave do compromisso. A ação é exclusiva do administrador. Cada ajuste informa data, hora de início e local. O servidor recalcula o fim a partir da duração original, usa a janela da geração e verifica a sequência das fases e seus descansos.
+
+A prévia aplica os ajustes na página. A ação `publicar` reaplica a mesma lista ao rascunho da sessão e confirma a versão sob as travas do cronograma e dos locais. O colaborador pode publicar a proposta original. Clientes que ainda enviam `nos` e `compromissos` devem enviá-los como recebidos na geração da mesma sessão. Uma nova geração substitui a proposta anterior da sessão. Se a janela não comportar todos os compromissos, ajuste os parâmetros e gere novamente.
+
 ## Assets e ciclo de vida offline
 
 O build copia fontes e dependências fixadas no lockfile para `public/assets`, inclui licenças e gera um manifesto de checksums. URLs emitidas por `Assets` têm versão derivada do conteúdo.

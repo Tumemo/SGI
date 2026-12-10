@@ -46,6 +46,7 @@ require_once __DIR__ . '/Integration/PublicBoundaryTest.php';
 require_once __DIR__ . '/Integration/RefactorContractsTest.php';
 require_once __DIR__ . '/Integration/MigrationsTest.php';
 require_once __DIR__ . '/Integration/CronogramaPlanejadoTest.php';
+require_once __DIR__ . '/Integration/CronogramaRascunhoTest.php';
 require_once __DIR__ . '/Integration/MigrationSupportTest.php';
 require_once __DIR__ . '/Integration/RecoveryRehearsalTest.php';
 require_once __DIR__ . '/Integration/ConsistencyGuardsTest.php';
@@ -123,7 +124,8 @@ try {
 }
 
 echo "\033[1;36m====================================================================\033[0m\n";
-echo "\033[1;36m       SGI — SUITE COMPLETA DE TESTES AUTOMATIZADOS E AUDITORIA       \033[0m\n";
+$suiteTitle = $scenarioFilter === '' ? 'SUÍTE COMPLETA DE TESTES AUTOMATIZADOS E AUDITORIA' : 'INTEGRAÇÃO HTTP FOCAL';
+echo "\033[1;36m       SGI — {$suiteTitle}       \033[0m\n";
 echo "\033[1;36m====================================================================\033[0m\n";
 
 $aborted = false;
@@ -154,8 +156,10 @@ try {
     if ($scenarioFilter === 'FullInterclasseSimulationTest') {
         echo "Executando somente FullInterclasseSimulationTest dentro do container descartável.\n";
         $runScenario('FullInterclasseSimulationTest', static fn () => \SGITests\Integration\FullInterclasseSimulationTest::run());
+    } elseif ($scenarioFilter === 'CronogramaRascunhoTest') {
+        $runScenario('CronogramaRascunhoTest', static fn () => \SGITests\Integration\CronogramaRascunhoTest::run());
     } elseif ($scenarioFilter !== '') {
-        throw new RuntimeException('Filtro de integração desconhecido; o único cenário focal habilitado é FullInterclasseSimulationTest.');
+        throw new RuntimeException('Filtro de integração desconhecido.');
     } else {
     // 0. Fixtures sintéticas das regressões da auditoria
     $runScenario('AuditFixturesTest', static fn () => AuditFixturesTest::run());
@@ -243,6 +247,7 @@ try {
     }
     $runScenario('DefaultModalitiesPlanningTest', static fn () => \SGITests\Integration\DefaultModalitiesPlanningTest::run());
     $runScenario('CronogramaPlanejadoTest', static fn () => \SGITests\Integration\CronogramaPlanejadoTest::run());
+    $runScenario('CronogramaRascunhoTest', static fn () => \SGITests\Integration\CronogramaRascunhoTest::run());
     }
 
 } catch (Throwable $e) {
