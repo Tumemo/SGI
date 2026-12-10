@@ -210,6 +210,11 @@ test('arquivo exportado após perda da resposta é bloqueado no destino e a fila
     const sourceContext = await browser.newContext();
     const targetContext = await browser.newContext();
     const base = process.env.SGI_BASE_URL || 'http://localhost/SGI/';
+    for (const id of [fixture.primeiraId, fixture.idOcorrenciaAlvo]) {
+        await jsonOrThrow(await request.put(new URL('api/v1/ocorrencias', base).href, {
+            data: { id_ocorrencia: id, status_ocorrencia: '0' },
+        }), 'retirada dos cartões usados apenas no fixture de edição');
+    }
     async function authenticate(context) {
         await context.addInitScript(() => {
             new MutationObserver(() => {
@@ -268,9 +273,12 @@ test('arquivo exportado após perda da resposta é bloqueado no destino e a fila
         const target = await authenticate(targetContext);
         const chooser = target.waitForEvent('filechooser');
         await target.getByRole('button', { name: 'Importar dependências (JSON)' }).click();
+        const validation = target.waitForResponse(response => response.request().method() === 'POST'
+            && new URL(response.url()).pathname.endsWith('/api/v1/sincronizacao/importar'));
         await (await chooser).setFiles(await download.path());
+        expect((await validation).status()).toBe(409);
         const dialog = target.getByRole('dialog', { name: 'Importar pendências de sincronização' });
-        await expect(dialog.getByRole('status')).toContainText('A categoria já possui jogo iniciado ou dados de execução');
+        await expect(dialog.getByRole('status')).toContainText(/A categoria já possui (?:jogo iniciado ou dados de execução|dados de execução no pódio)\. A importação inteira foi recusada\./);
         await expect(dialog.getByRole('button', { name: 'Confirmar importação e sincronizar' })).toBeDisabled();
         expect(await target.evaluate(() => SGIOffline.getPendingList())).toHaveLength(0);
         expect(await source.evaluate(() => SGIOffline.getPendingList())).toHaveLength(original.length);
