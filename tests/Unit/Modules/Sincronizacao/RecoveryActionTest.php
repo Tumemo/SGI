@@ -22,6 +22,7 @@ final class RecoveryActionTest extends TestCase
     {
         self::assertSame('ponto.post', RecoveryAction::route('POST', '/api/v1/pontos'));
         self::assertSame('ocorrencias.put', RecoveryAction::route('PUT', '/api/v1/ocorrencias'));
+        self::assertSame('chaveamentos.post', RecoveryAction::route('POST', '/api/v1/chaveamentos'));
         $this->expectException(\InvalidArgumentException::class);
         RecoveryAction::route('POST', '/api/v1/usuarios');
     }

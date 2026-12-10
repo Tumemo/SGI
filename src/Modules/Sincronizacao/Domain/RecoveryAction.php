@@ -43,6 +43,7 @@ final class RecoveryAction
             'PUT /api/v1/jogos' => 'jogos.put',
             'PUT /api/v1/partidas' => 'partidas.snapshot',
             'POST /api/v1/sincronizacao/chaveamento' => 'sincronizar_chaveamento',
+            'POST /api/v1/chaveamentos' => 'chaveamentos.post',
         ];
 
         return $routes[$method . ' ' . $path] ?? throw new InvalidArgumentException('Operação sem recibo de recuperação.');

@@ -27,7 +27,7 @@ final class MysqliRecoveryScope implements RecoveryScope
     {
         $game = match ($route) {
             'ponto.post' => (int) ($data['jogos_id_jogo'] ?? $data['id_jogo'] ?? 0),
-            'sincronizar_chaveamento' => 0,
+            'sincronizar_chaveamento', 'chaveamentos.post' => 0,
             default => (int) ($data['id_jogo'] ?? 0),
         };
         $context = is_array($data['_contexto_offline'] ?? null) ? $data['_contexto_offline'] : [];

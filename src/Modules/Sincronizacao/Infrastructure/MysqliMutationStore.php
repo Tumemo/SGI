@@ -52,7 +52,7 @@ final class MysqliMutationStore implements RecoveryReceipts
     public function lockExecutionScope(string $route, array $data): void
     {
         if (!in_array($route, ['jogos.put', 'lancar_resultado', 'ponto.post', 'ponto.put', 'ocorrencias.post',
-            'ocorrencias.put', 'ocorrencias_turmas.post', 'sincronizar_chaveamento'], true)) {
+            'ocorrencias.put', 'ocorrencias_turmas.post', 'sincronizar_chaveamento', 'chaveamentos.post'], true)) {
             return;
         }
         $scopes = new MysqliRecoveryScope($this->connection);

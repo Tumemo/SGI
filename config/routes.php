@@ -193,6 +193,7 @@ $router->add(['GET', 'POST'], '/api/v1/chaveamentos', $withDatabase(
     static fn (mysqli $conn) => new \App\Modules\Competicoes\Presentation\Http\ChaveamentoController(
         new \App\Modules\Competicoes\Application\ChaveamentoService(new \App\Modules\Competicoes\Infrastructure\MysqliChaveamentoManagement($conn)),
         new \App\Modules\Acesso\Presentation\Http\CompetitionAccess(new \App\Modules\Acesso\Infrastructure\MysqliInterclasseRepository($conn)),
+        new \App\Modules\Sincronizacao\Presentation\Http\MutationAction(new \App\Modules\Sincronizacao\Infrastructure\MysqliMutationStore($conn)),
     ),
 ));
 

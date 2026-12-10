@@ -8,6 +8,7 @@ use App\Modules\Sincronizacao\Infrastructure\MysqliChaveamentoSyncGateway;
 use App\Shared\Database\Transaction;
 use SGITests\Support\Assertions;
 use SGITests\Support\TestDatabase;
+use SGITests\Support\TestClient;
 
 final class IndividualSyncCreditTest
 {
@@ -18,9 +19,44 @@ final class IndividualSyncCreditTest
         TestDatabase::assertSafeDatabaseName($database);
         $connection = TestDatabase::connect($database);
         self::assertIndividualSyncIsIdempotent($connection, $editionId);
+        self::assertIndividualFileRecovery($connection, $editionId);
         self::assertMataMataSyncRestoresCredit($connection, $editionId, $mataModalityId);
         self::assertAutomaticThirdPlaceSyncRestoresCredit($connection, $editionId, $mataModalityId);
         $connection->close();
+    }
+
+    private static function assertIndividualFileRecovery(\mysqli $connection, int $editionId): void
+    {
+        $game = $connection->query("SELECT j.id_jogo, m.id_modalidade FROM jogos j
+            JOIN modalidades m ON m.id_modalidade = j.modalidades_id_modalidade
+            JOIN tipos_modalidades t ON t.id_tipo_modalidade = m.tipos_modalidades_id_tipo_modalidade
+            WHERE m.interclasses_id_interclasse = {$editionId} AND t.nome_tipo_modalidade = 'Individual'
+            ORDER BY m.id_modalidade LIMIT 1")->fetch_assoc();
+        $gameId = (int) $game['id_jogo'];
+        $rows = $connection->query("SELECT usuarios_id_usuario FROM partidas WHERE jogos_id_jogo = {$gameId}
+            ORDER BY resultado_partida")->fetch_all(MYSQLI_ASSOC);
+        $user = $connection->query("SELECT id_usuario, senha_usuario FROM usuarios WHERE matricula_usuario = 'admin'")->fetch_assoc();
+        $owner = hash('sha256', 'sgi-cache-v2|' . $user['id_usuario'] . '|' . $user['senha_usuario']);
+        $key = $owner . '-individual-json-' . bin2hex(random_bytes(5));
+        $body = [
+            'id_modalidade' => (int) $game['id_modalidade'], 'id_jogo' => $gameId, 'tipo_modalidade' => 'individual',
+            'ranking' => ['primeiro' => (int) $rows[0]['usuarios_id_usuario'],
+                'segundo' => (int) $rows[1]['usuarios_id_usuario'], 'terceiro' => (int) $rows[2]['usuarios_id_usuario']],
+        ];
+        $package = ['schemaVersion' => 2, 'owner' => $owner, 'items' => [[
+            'method' => 'POST', 'url' => '/api/v1/chaveamentos',
+            'body' => json_encode($body, JSON_THROW_ON_ERROR), 'headers' => ['X-SGI-Mutation-Id' => $key],
+        ]]];
+        $client = new TestClient();
+        $client->login('admin', '123');
+        Assertions::assertStatus('JSON de chaveamentos reconhece a rota e bloqueia categoria já executada',
+            $client->postJson('api/v1/sincronizacao/importar?preview=1', $package), 409);
+        Assertions::assertJsonSuccess('Resultado individual online registra recibo de recuperação',
+            $client->postJson('api/v1/chaveamentos', $body, ['X-SGI-Mutation-Id' => $key]));
+        $replay = $client->postJson('api/v1/sincronizacao/importar', $package);
+        Assertions::assert('JSON de chaveamentos já confirmado é reconhecido sem reaplicar',
+            ($replay['json']['success'] ?? false) === true && ($replay['json']['confirmed'] ?? null) === 1
+            && ($replay['json']['applied'] ?? null) === 0);
     }
 
     private static function assertIndividualSyncIsIdempotent(\mysqli $connection, int $editionId): void
