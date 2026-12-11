@@ -51,7 +51,7 @@ $paginaAtiva = 'dashboard';
                 <i class="bi bi-trash" aria-hidden="true"></i> Excluir
             </button>
 
-            <button type="button" class="btn bg-white fw-semibold rounded-3 px-4 py-2 d-flex align-items-center justify-content-center gap-2 shadow-lg btn-outline-primary"  data-bs-toggle="modal" data-bs-target="#modalCriarCategoria">
+            <button type="button" class="btn btn-outline-danger fw-semibold rounded-3 px-4 py-2 d-flex align-items-center justify-content-center gap-2 shadow-lg"  data-bs-toggle="modal" data-bs-target="#modalCriarCategoria">
                 <i class="bi bi-plus-circle" aria-hidden="true"></i> Adicionar
             </button>
 

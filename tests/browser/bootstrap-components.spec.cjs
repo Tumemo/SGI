@@ -6,6 +6,32 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const assetUrl = (file) => new URL(`assets/${file}`, process.env.SGI_BASE_URL || 'http://localhost/SGI/').toString();
 
 for (const width of [390, 1440]) {
+    for (const template of ['categorias', 'configurar-categorias']) {
+        test(`category add buttons preserve outline hover in ${template} at ${width}`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 900 });
+            await page.emulateMedia({ reducedMotion: 'reduce' });
+            const buttons = read(`resources/views/pages/eventos/${template}.php`)
+                .match(/<button\b[^>]*data-bs-target="#modalCriarCategoria"[^>]*>[\s\S]*?<\/button>/g);
+            expect(buttons?.length).toBeGreaterThanOrEqual(2);
+            await page.setContent(buttons.join('\n') + '<button id="reference" class="btn btn-outline-danger">Referência</button>');
+            for (const file of ['bootstrap-theme', 'shared', 'admin']) {
+                await page.addStyleTag({ url: assetUrl(`css/${file}.css`) });
+            }
+            const colors = locator => locator.evaluate(el => {
+                const s = getComputedStyle(el);
+                return { color: s.color, background: s.backgroundColor, border: s.borderColor };
+            });
+            const reference = page.locator('#reference');
+            await reference.hover();
+            const hoverColors = await colors(reference);
+            expect(hoverColors.color).not.toBe(hoverColors.background);
+            for (const action of await page.locator('[data-bs-target="#modalCriarCategoria"]').all()) {
+                await action.hover();
+                await expect.poll(() => colors(action), { timeout: 2000 }).toEqual(hoverColors);
+            }
+        });
+    }
+
     test('native button and switch states survive context CSS at ' + width, async ({ page }) => {
         await page.setViewportSize({ width, height: 900 });
         await page.emulateMedia({ reducedMotion: 'reduce' });
