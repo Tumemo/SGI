@@ -8,6 +8,19 @@ $paginaAtiva = 'agenda';
 $nivelUsuarioAgenda = (int)($_SESSION['nivel'] ?? -1);
 ?>
 
+<div class="d-none d-md-block main-desktop-layout">
+    <?php
+    $headerIdVoltar = 'btnVoltarAgendaDesk';
+    $headerCorpoHtml = '<h1 class="h4 fw-bold text-body mb-0 d-flex align-items-center gap-2"><i class="bi bi-calendar3 text-danger"></i> Agenda de Jogos</h1>
+    <p class="small text-body-secondary mt-1 mb-0">Calendário de confrontos e partidas do Interclasse</p>';
+    $headerAcoesHtml = '<span class="badge rounded-pill text-bg-danger d-inline-flex align-items-center gap-2 d-none" id="agenda-count-badge">
+        <i class="bi bi-fire"></i> <span id="agenda-count-text">0 jogos</span>
+    </span>';
+    include SGI_ROOT . '/resources/views/components/page-header.php';
+    unset($headerIdVoltar, $headerCorpoHtml, $headerAcoesHtml);
+    ?>
+</div>
+
 <?php if ($nivelUsuarioAgenda <= 1): ?>
 <section id="painelCronogramaPlanejado" class="main-desktop-layout py-3" aria-labelledby="cronogramaPlanejadoTitulo">
     <div class="card border-primary-subtle shadow-sm">
@@ -289,18 +302,6 @@ $nivelUsuarioAgenda = (int)($_SESSION['nivel'] ?? -1);
 <!-- ═══ DESKTOP ═══ -->
 <main class="d-none d-md-block main-desktop-layout sgi-agenda-desktop pb-5">
     <div>
-
-        <?php
-        $headerIdVoltar = 'btnVoltarAgendaDesk';
-        $headerCorpoHtml = '<h1 class="h4 fw-bold text-body mb-0 d-flex align-items-center gap-2"><i class="bi bi-calendar3 text-danger"></i> Agenda de Jogos</h1>
-        <p class="small text-body-secondary mt-1 mb-0">Calendário de confrontos e partidas do Interclasse</p>';
-        $headerAcoesHtml = '<span class="badge rounded-pill text-bg-danger d-inline-flex align-items-center gap-2 d-none" id="agenda-count-badge">
-            <i class="bi bi-fire"></i> <span id="agenda-count-text">0 jogos</span>
-        </span>';
-        include SGI_ROOT . '/resources/views/components/page-header.php';
-        unset($headerIdVoltar, $headerCorpoHtml, $headerAcoesHtml);
-        ?>
-
         <div class="d-flex gap-2 align-items-center flex-wrap mb-4">
             <div class="input-group input-group-sm flex-grow-1">
                 <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
