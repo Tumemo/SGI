@@ -225,6 +225,7 @@ window.SGIPage.mount("eventos/configurar-modalidades", function (pageConfig, pag
             placeholder.disabled = true;
             placeholder.selected = !idCategoria;
             selectCat.replaceChildren(placeholder);
+            if (categorias.length) selectCat.add(new Option('Todos', 'todos'));
             categorias.forEach((cat) => {
                 const option = new Option(String(cat.nome_categoria || ''), String(cat.id_categoria));
                 option.selected = Boolean(idCategoria && String(idCategoria) === String(cat.id_categoria));
@@ -241,15 +242,29 @@ window.SGIPage.mount("eventos/configurar-modalidades", function (pageConfig, pag
         e.preventDefault();
         const btnSalvar = document.getElementById('btnSalvarModalidade');
         const caixaMensagem = document.getElementById('caixaMensagemModalidade');
+        if (btnSalvar.disabled) return;
 
+        const planejadas = document.getElementById('inputEquipesPlanejadas').value;
+        const minEquipe = document.getElementById('inputMinInscritosEquipe').value;
+        const maxEquipe = document.getElementById('inputMaxInscritosEquipe').value;
+        if (Number(minEquipe) > Number(maxEquipe)) {
+            caixaMensagem.textContent = 'O mínimo de inscritos não pode superar o máximo.';
+            return;
+        }
+        const categoria = document.getElementById('inputCategoriaModalidade').value;
         const dados = {
             interclasses_id_interclasse: parseInt(idInterclasse),
+            planejamento_obrigatorio: 1,
             nome_modalidade: document.getElementById('inputNomeModalidade').value.trim(),
             genero_modalidade: document.getElementById('inputGeneroModalidade').value,
-            max_inscrito_modalidade: parseInt(document.getElementById('inputMaxInscritos').value) || 0,
-            max_equipes: (() => { const v = document.getElementById('inputMaxEquipes').value; return v === '' ? null : parseInt(v); })(),
+            max_inscrito_modalidade: Number(maxEquipe),
+            max_equipes: Number(planejadas),
             tipos_modalidades_id_tipo_modalidade: document.getElementById('inputTipoModalidade').value,
-            categorias_id_categoria: document.getElementById('inputCategoriaModalidade').value
+            categorias_id_categoria: categoria,
+            contabiliza_artilharia: document.getElementById('inputContabilizaArtilharia').checked ? 1 : 0,
+            equipes_planejadas: Number(planejadas),
+            min_inscritos_equipe: Number(minEquipe),
+            max_inscritos_equipe: Number(maxEquipe)
         };
 
         try {
@@ -258,9 +273,9 @@ window.SGIPage.mount("eventos/configurar-modalidades", function (pageConfig, pag
             const res = await axios.post(`${API_BASE}modalidades`, dados);
 
             if (res.data.success) {
-                caixaMensagem.innerHTML = `<p class="text-success text-center fw-bold">Criada com sucesso!</p>`;
+                caixaMensagem.textContent = categoria === 'todos' ? `Modalidade criada em ${res.data.total} categorias.` : 'Criada com sucesso!';
                 document.getElementById('formNovaModalidade').reset();
-                modalidadeSelecionada = Number(res.data.id);
+                modalidadeSelecionada = Number(res.data.id || res.data.ids?.[0]);
                 carregarModalidades();
                 setTimeout(() => {
                     bootstrap.Modal.getInstance(document.getElementById('exampleModal')).hide();

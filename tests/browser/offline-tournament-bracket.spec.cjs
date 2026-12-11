@@ -45,6 +45,10 @@ async function criarChaveFixture(request) {
         throw new Error('O fixture precisa de uma modalidade mata-mata com quatro equipes.');
     }
 
+    await jsonOrThrow(await request.put('api/v1/modalidades', {
+        data: { id_modalidade: Number(modalidade.id_modalidade), max_equipes: 2, equipes_planejadas: 2 }
+    }), 'aumenta para duas equipes por turma no fixture isolado');
+
     const equipesBase = equipes.slice();
     while (equipes.length < 8) {
         const origem = equipesBase[(equipes.length - equipesBase.length) % equipesBase.length];
@@ -126,7 +130,8 @@ test.describe('Torneio Offline e Inspeção da Árvore de Chaveamento', () => {
         await page.locator('#form_desktop button[type="submit"]').click();
         await page.waitForURL(/\/painel\?id=\d+/, { waitUntil: 'domcontentloaded' });
 
-        // 2. Aguarda pré-carregamento do SPA
+        // 2. Prepara o SPA por ação do mesário
+        await page.locator('#sgi-importar-dependencias').click();
         await expect(page.locator('#sgi-offline-ok')).toContainText('Pronto para uso offline', { timeout: 60_000 });
         await expect.poll(() => page.evaluate(() => window.__SGI_SPA__ && window.__SGI_SPA__.status()), { timeout: 60_000 })
             .toMatchObject({ pronto: true, preloading: false });
@@ -250,7 +255,8 @@ test.describe('Torneio Offline e Inspeção da Árvore de Chaveamento', () => {
             window.__SGI_SPA__.navegarPara('chaveamento', { id: idInter });
         }, fixture.idInterclasse);
 
-        await page.waitForTimeout(2000);
+        await expect(page.locator('#bracketArea')).toBeAttached({ timeout: 10_000 });
+        await expect(page.locator('#selectModalidade')).toBeAttached({ timeout: 10_000 });
 
         // 9. Inspeciona o DOM da tela chaveamento
         const domInfo = await page.evaluate(() => {

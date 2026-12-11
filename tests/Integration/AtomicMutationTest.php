@@ -62,6 +62,18 @@ final class AtomicMutationTest
         Assertions::assert('Dois processos concorrentes recebem o mesmo registro', $results[0] === $results[1] && isset($results[0]['id']));
         $after = (int) $connection->query('SELECT COUNT(*) FROM artilheiros')->fetch_row()[0];
         Assertions::assert('Concorrência grava o gol apenas uma vez', $after === $before + 1);
+        $receiptIdentity = MutationIdentity::create('receipt-test-' . bin2hex(random_bytes(8)), 1, '{"unchanged":true}');
+        Assertions::assert('Recibo ausente permanece ausente', $store->receipt('ponto.post', $receiptIdentity) === null);
+        $store->begin('ponto.post', $receiptIdentity);
+        $store->complete('ponto.post', $receiptIdentity, 201, ['success' => true, 'id' => 123]);
+        $receipt = $store->receipt('ponto.post', $receiptIdentity);
+        Assertions::assert('Consulta confirma recibo sem executar novamente', $receipt !== null && $receipt['payload']['id'] === 123);
+        try {
+            $store->receipt('ponto.post', MutationIdentity::create((string) $receiptIdentity->key, 2, '{"unchanged":true}'));
+            Assertions::assert('Recibo de outro operador é recusado', false);
+        } catch (\App\Modules\Sincronizacao\Domain\MutationConflict) {
+            Assertions::assert('Recibo de outro operador é recusado', true);
+        }
         $connection->close();
     }
 }

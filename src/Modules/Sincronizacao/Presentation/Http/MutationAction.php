@@ -25,9 +25,15 @@ final class MutationAction
                 (int) ($_SESSION['id_usuario'] ?? $_SESSION['id'] ?? 0),
                 $request->rawBody(),
             );
-            $previous = $this->store->begin($route, $identity);
+            $previous = $this->store->begin($route, $identity, !$request->fromRecoveryBatch);
             if ($previous !== null) {
                 return Response::json($previous['payload'], $previous['status']);
+            }
+            if (!$request->fromRecoveryBatch) {
+                if ($request->header('X-SGI-Recovery') === '1') {
+                    throw new MutationConflict('Use o arquivo de recuperação para importar todas as operações juntas.');
+                }
+                $this->store->lockExecutionScope($route, $request->allInput());
             }
             $response = $action();
             if ($response->status() < 400) {
@@ -36,7 +42,7 @@ final class MutationAction
             return $response;
         } catch (MutationConflict $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 409);
-        } catch (\InvalidArgumentException $exception) {
+        } catch (\InvalidArgumentException|\JsonException $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 400);
         } finally {
             $this->store->cancel();

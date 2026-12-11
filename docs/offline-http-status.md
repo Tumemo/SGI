@@ -1,6 +1,9 @@
 # Status da implementação offline HTTP
 
-Atualizado em 08/09/2026.
+Registro iniciado em 08/09/2026; verificações desta revisão atualizadas em 23/09/2026 (UTC).
+
+As medições e comandos antigos abaixo são históricos. Para executar a suíte atual,
+use os procedimentos de [testes](testing.md); esta página não é o guia operacional.
 
 ## Concluído nesta entrega
 
@@ -15,16 +18,13 @@ Atualizado em 08/09/2026.
 - A casca exige páginas obrigatórias com `schemaVersion` e `pageSources` para mostrar “pronto para offline”; uma agenda isolada ou uma marca antiga não é suficiente.
 - A fila pode ser exportada para JSON sem cookies, senhas ou tokens CSRF. O arquivo preserva as identidades das mutações, rejeita importação de outro operador e pode ser importado pelo próprio banner offline.
 
-## Validação executada
+## Validação
 
-- `npm run check`
-- `npm test`
-- `npm --prefix tests/browser test -- offline-queue-regression.spec.cjs` (17 testes)
-- `npm --prefix tests/browser test -- mesario-offline.spec.cjs`
-- `npm --prefix tests/browser test -- legacy-offline-compat.spec.cjs`
-- Suíte completa de navegador com `SGI_E2E_RESET=1` (47 testes, executada antes da última rodada de endurecimento de sessão/reserva; as regressões direcionadas foram repetidas depois).
+Em 08/09/2026, uma revisão anterior registrou `npm run check`, `npm test`, testes de navegador direcionados e uma suíte de 47 casos. Essa evidência é histórica: a suíte `legacy-offline-compat.spec.cjs` foi removida na migração para rotas versionadas e os comandos antigos não representam o inventário atual.
 
-Os testes de regressão offline cobrem timeout/servidor local, sessão expirada, respostas inválidas, dependências temporárias, aborto de transação local, chaveamento por rota v1, duas abas sincronizando simultaneamente e importação/exportação da fila.
+Na revisão de 23/09/2026, `npm --prefix tests/browser run test:offline-queue` passou com 27/27 casos, incluindo falha de rede com retenção da mutação e reenvio da mesma identidade. A execução completa foi `powershell -ExecutionPolicy Bypass -File tools/test-docker.ps1 -Database mariadb`: `all` passou em 558,729 s, com 169/169 testes Playwright, zero skips, inesperados ou flaky e 1.016/1.016 asserções de integração. A faixa sem SQL rodou junto à faixa de banco, sem elevar os workers que acessam SQL. O contrato visual não foi solicitado. O manifesto, relatório Playwright e tempos de integração estão em `test-results/docker-20260923_090237_9c2df8/`.
+
+Os testes offline atuais cobrem timeout/servidor local, sessão expirada, respostas inválidas, dependências temporárias, aborto de transação local, chaveamento por rota v1, coordenação entre abas, importação/exportação da fila e retry após falha de rede. O teste focal usa IndexedDB real e respostas controladas, sem SQL; a cobertura ponta a ponta continua incluída na execução completa.
 
 ## Ainda limitado por HTTP sem servidor
 
@@ -35,4 +35,8 @@ Os testes de regressão offline cobrem timeout/servidor local, sessão expirada,
 
 ## Próxima etapa recomendada
 
-Se o fluxo crescer, adicionar uma tela de pendências com lista por partida e reautenticação. O banner já oferece tentativa manual, exportação e seleção de arquivo para importação usando `SGIOffline.getPendingList()`, `syncNow()`, `downloadPending()` e `importPending(file)`; a tela não deve remover registros diretamente do IndexedDB.
+O banner oferece tentativa manual, exportação e seleção de arquivo. **Exportar recuperação** baixa um JSON portátil de até 2 MB. Para usar o arquivo em outro navegador, entre na mesma instalação lógica com a conta do mesário que o exportou e escolha **Importar dependências (JSON)** no painel do mesário. A prévia precisa de conexão com o servidor. O caminho de acesso pode mudar. Arquivos anteriores são aceitos quando a identidade e os vínculos são verificáveis.
+
+O servidor verifica todas as categorias do lote e repete a conferência na confirmação. Se qualquer categoria do lote já tiver jogo iniciado, pausado, concluído ou evidência de execução, nenhuma operação nova do arquivo será aplicada. Jogos agendados e BYEs estruturais com uma equipe e sem registro de execução fazem parte da preparação. Se o lote inteiro já foi recebido, a tela informa os recibos anteriores. Se a validação falhar, preserve o arquivo e a fila no dispositivo de origem. Os rascunhos do arquivo servem à revisão local. A aplicação dos dados ocorre pelas operações validadas.
+
+A confirmação usa `POST /api/v1/sincronizacao/importar` em uma transação para operações e recibos. O mesmo endpoint com `?preview=1` consulta a elegibilidade. A fila normal continua disponível em `SGIOffline.getPendingList()` e `syncNow()`. O envio de um arquivo usa `downloadPending()`, `previewPending(file)` e `importPending(file)`.

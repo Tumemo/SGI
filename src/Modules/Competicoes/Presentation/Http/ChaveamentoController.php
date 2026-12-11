@@ -5,16 +5,21 @@ declare(strict_types=1);
 namespace App\Modules\Competicoes\Presentation\Http;
 
 use App\Modules\Acesso\Presentation\Http\CompetitionAccess;
+use App\Modules\Competicoes\Application\ChaveamentoGenerationDisabledException;
 use App\Modules\Competicoes\Application\ChaveamentoService;
 use App\Modules\Competicoes\Domain\TipoCompeticaoRules;
+use App\Modules\Sincronizacao\Presentation\Http\MutationAction;
 use App\Shared\Http\AccessGuard;
 use App\Shared\Http\Request;
 use App\Shared\Http\Response;
 
 final class ChaveamentoController
 {
-    public function __construct(private readonly ChaveamentoService $service, private readonly CompetitionAccess $access)
-    {
+    public function __construct(
+        private readonly ChaveamentoService $service,
+        private readonly CompetitionAccess $access,
+        private readonly ?MutationAction $mutations = null,
+    ) {
     }
 
     public function __invoke(Request $request): Response
@@ -91,10 +96,15 @@ final class ChaveamentoController
                     throw new \InvalidArgumentException('O ID do jogo deve ser um inteiro positivo.');
                 }
             }
-            return Response::json($this->service->gerar($id, $individual, $ranking, $rankingInformado, $gameId));
+            $action = fn (): Response => Response::json($this->service->gerar($id, $individual, $ranking, $rankingInformado, $gameId));
+            return $individual && $rankingInformado && $this->mutations !== null
+                ? $this->mutations->run($request, 'chaveamentos.post', $action)
+                : $action();
         } catch (\mysqli_sql_exception $exception) {
             error_log('Falha de persistência no chaveamento: ' . $exception->getMessage());
             return Response::json(['success' => false, 'message' => 'Não foi possível processar o chaveamento.'], 500);
+        } catch (ChaveamentoGenerationDisabledException $exception) {
+            return Response::json(['success' => false, 'code' => ChaveamentoGenerationDisabledException::CODE, 'message' => $exception->getMessage()], 409);
         } catch (\InvalidArgumentException|\RuntimeException $exception) {
             return Response::json(['success' => false, 'message' => $exception->getMessage()], 400);
         }

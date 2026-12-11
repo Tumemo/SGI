@@ -10,7 +10,7 @@ include SGI_ROOT . '/resources/views/components/admin-header.php';
 $paginaAtiva = 'dashboard';
 ?>
 
-<main class="main-desktop-layout sgi-placar">
+<main class="main-desktop-layout sgi-placar" data-sgi-tour-ready="false" data-sgi-tour-sync-pending="false">
     <div class="container-xxl py-4 px-3 px-md-4">
 
         <?php
@@ -74,9 +74,32 @@ $paginaAtiva = 'dashboard';
     </div>
 </main>
 
-<button type="button" class="mc-fab sgi-placar-fab btn btn-primary rounded-circle shadow position-fixed bottom-0 end-0 mb-5 me-4 d-inline-flex align-items-center justify-content-center z-3" id="btnNovaOcorrencia" onclick="abrirModalOcorrencia()" title="Nova ocorrência" aria-label="Registrar nova ocorrência">
+<button type="button" class="mc-fab sgi-placar-fab btn btn-primary rounded-circle shadow position-fixed bottom-0 end-0 mb-5 me-4 d-inline-flex align-items-center justify-content-center z-3" id="btnNovaOcorrencia" title="Nova ocorrência" aria-label="Registrar nova ocorrência">
     <i class="bi bi-plus-lg fs-5" aria-hidden="true"></i>
 </button>
+
+<div class="modal fade" id="modalVitoriaWo" tabindex="-1" aria-labelledby="modalVitoriaWoLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title fs-5" id="modalVitoriaWoLabel">Finalizar por W.O.</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+            </div>
+            <form id="formVitoriaWo">
+                <div class="modal-body">
+                    <label class="form-label" for="vencedorWo">Equipe vencedora por W.O.</label>
+                    <select class="form-select" id="vencedorWo" required></select>
+                    <p class="small text-body-secondary mt-3 mb-0">O jogo será encerrado sem gols ou pontos individuais. A equipe perdedora ficará fora do pódio.</p>
+                    <div id="mensagemVitoriaWo" class="small text-danger mt-2" role="alert"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" class="btn btn-primary">Confirmar W.O.</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 
 <!-- Modal Ocorrência -->
 <div class="modal fade" id="modalOcorrencia" tabindex="-1" aria-labelledby="modalOcorrenciaLabel" aria-hidden="true">
@@ -86,7 +109,7 @@ $paginaAtiva = 'dashboard';
                 <h2 class="modal-title fs-5" id="modalOcorrenciaLabel">Nova ocorrência</h2>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar ocorrência"></button>
             </div>
-            <form id="formOcorrencia" onsubmit="return salvarOcorrencia(event)">
+            <form id="formOcorrencia">
                 <div class="modal-body">
                     <div class="mb-3">
                         <fieldset class="border-0 p-0 m-0">
@@ -115,7 +138,7 @@ $paginaAtiva = 'dashboard';
                     </div>
                     <div class="mb-3">
                         <label class="form-label" for="filtroTurmaOcorrencia">Turma</label>
-                        <select class="form-select" id="filtroTurmaOcorrencia" onchange="carregarAlunosOcorrencia()">
+                        <select class="form-select" id="filtroTurmaOcorrencia">
                             <option value="">Selecione a turma</option>
                         </select>
                     </div>
@@ -159,11 +182,11 @@ $paginaAtiva = 'dashboard';
                 <h2 class="modal-title fs-5" id="modalArtilheiroLabel"><i class="bi bi-trophy-fill me-1 text-warning" aria-hidden="true"></i>Registrar ponto</h2>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar registro de ponto"></button>
             </div>
-            <form id="formArtilheiro" onsubmit="return salvarPonto(event)">
+            <form id="formArtilheiro">
                 <div class="modal-body">
                     <div class="mb-3">
                         <label class="form-label" for="selectEquipeArtilheiro">Equipe</label>
-                        <select class="form-select" id="selectEquipeArtilheiro" onchange="carregarAlunosArtilheiro()">
+                        <select class="form-select" id="selectEquipeArtilheiro">
                             <option value="">Selecione a equipe</option>
                         </select>
                     </div>

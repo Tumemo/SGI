@@ -11,9 +11,30 @@ let salvando = false;
 let carregando = false;
 let rosterCarregado = false;
 let erroCarregamento = '';
+let capacidadeEquipe = null;
+let capacidadeModalidade = [];
 
 function mostrarToast(tipo, texto) {
     window.SGI.showToast(texto, tipo === 'sucesso' ? 'success' : 'error');
+}
+
+function mostrarCapacidade() {
+    const equipe = capacidadeModalidade.find(item => String(item.id_equipe) === String(_idEquipe));
+    if (!equipe) return;
+    capacidadeEquipe = equipe;
+    const limite = Number(equipe.limite_maximo) || 0;
+    const inscritos = Number(equipe.total_alunos) || 0;
+    const status = limite > 0 ? `${inscritos}/${limite} estudantes${inscritos >= limite ? ' — Completa' : ` — ${limite - inscritos} vagas disponíveis`}` : `${inscritos} estudantes`;
+    const totais = capacidadeModalidade.reduce((sum, item) => sum + (Number(item.total_alunos) || 0), 0);
+    const vagas = limite > 0 ? capacidadeModalidade.reduce((sum, item) => sum + Math.max(0, limite - (Number(item.total_alunos) || 0)), 0) : null;
+    const distribuicao = limite > 0 && inscritos >= limite && vagas > 0
+        ? ' Os estudantes excedentes serão direcionados à próxima equipe disponível.'
+        : '';
+    const mensagem = `${status}. ${totais} inscritos nas equipes desta turma${vagas === null ? '' : `, ${vagas} vagas nas equipes preparadas`}.${distribuicao}`;
+    ['capacidadeEquipeMobile', 'capacidadeEquipeDesktop'].forEach(id => {
+        const element = document.getElementById(id);
+        if (element) element.textContent = mensagem;
+    });
 }
 
 function cardAluno(aluno) {
@@ -28,10 +49,17 @@ function cardAluno(aluno) {
     const nomeControle = estaNaEquipe
         ? `${nomeAluno}${matriculaAluno ? `, matrícula ${matriculaAluno}` : ''}, já vinculado à equipe`
         : `Adicionar ${nomeAluno}${matriculaAluno ? `, matrícula ${matriculaAluno}` : ''} à equipe`;
+    const nomesModalidades = Array.isArray(aluno.modalidades)
+        ? aluno.modalidades.map(modalidade => modalidade?.nome_modalidade).filter(Boolean)
+        : [];
+    const modalidades = nomesModalidades.length
+        ? `<div class="small fw-normal text-body-secondary" data-sgi-modalidades>Modalidades: ${nomesModalidades.map(window.SGIHtml.escape).join(' · ')}</div>`
+        : '';
     return `
         <label class="col d-flex align-items-center justify-content-between gap-3 border rounded-3 p-3 bg-body ${semInscricao ? 'border-2 border-primary bg-primary-subtle' : ''}">
             <div class="sgi-u-min-width-0">
                 <strong>${window.SGIHtml.escape(nomeAluno)}</strong>${badge}${badgeEquipe}
+                ${modalidades}
                 <div class="text-muted small">${window.SGIHtml.escape(matriculaAluno)} (${window.SGIHtml.escape(aluno.genero_usuario || 'Não informado')})</div>
             </div>
             <input class="form-check-input aluno-check" type="checkbox" value="${window.SGIHtml.escape(idAluno)}" ${selecionado ? 'checked' : ''} ${estaNaEquipe ? 'disabled' : ''} aria-label="${window.SGIHtml.escape(nomeControle)}">
@@ -216,6 +244,12 @@ async function carregar() {
     const idModalidade = params.get('id_modalidade');
     const nomeTurma = params.get('nome_turma') || '';
     const nomeModalidade = params.get('nome_modalidade') || '';
+    [['nomeModalidadeEquipeAlunos', nomeModalidade], ['nomeModalidadeEquipeAlunosMob', nomeModalidade]].forEach(([id, nome]) => {
+        const el = document.getElementById(id);
+        if (!el || !nome) return;
+        el.textContent = `Modalidade: ${nome}`;
+        el.classList.remove('d-none');
+    });
 
     const qVoltar = new URLSearchParams();
     if (idInterclasse) qVoltar.set('id', idInterclasse);
@@ -266,6 +300,12 @@ async function carregar() {
         const res = await fetch(`${API_BASE}/usuarios?acao=listar_competidores&id_turma=${idTurma}${generoParam}&_t=${ts}`);
         const data = await lerJsonEstrito(res, 'Não foi possível carregar os estudantes da turma.');
         alunos = extrairCompetidores(data);
+        if (idModalidade && idTurma) {
+            const responseCapacity = await fetch(`${API_BASE}/equipes?id_modalidade=${encodeURIComponent(idModalidade)}&id_turma=${encodeURIComponent(idTurma)}&_t=${ts}`);
+            capacidadeModalidade = await lerJsonEstrito(responseCapacity, 'Não foi possível consultar a capacidade das equipes.');
+            if (!Array.isArray(capacidadeModalidade)) capacidadeModalidade = [];
+            mostrarCapacidade();
+        }
         const idsDisponiveis = new Set(alunos.map(aluno => String(aluno.id_usuario)));
         alunosSelecionados = new Set([
             ...alunosNaEquipe.map(aluno => String(aluno.id_usuario)),
@@ -338,15 +378,33 @@ async function salvar() {
             body: JSON.stringify({
                 acao: 'adicionar_usuarios',
                 id_equipe: Number(_idEquipe),
-                usuarios: ids
+                usuarios: ids,
+                distribuir_excedentes: true
             })
         });
         const result = await response.json();
-        if (!response.ok || !result.success) throw new Error(result.message || 'Falha ao salvar.');
-        mostrarToast('sucesso', 'Alterações salvas com sucesso.');
+        if (!response.ok || !result.success) {
+            const error = new Error(result.message || 'Falha ao salvar.');
+            error.vagasDisponiveis = result.vagas_disponiveis;
+            throw error;
+        }
+        const destinos = Object.entries(result.distribuicao || {});
+        const resumo = destinos.map(([equipe, estudantes]) => `${estudantes.length} na equipe ${result.nomes_equipes?.[equipe] || capacidadeModalidade.find(item => String(item.id_equipe) === String(equipe))?.nome_equipe || equipe}`).join(', ');
+        mostrarToast('sucesso', resumo ? `Inscrições realizadas: ${resumo}.` : 'Nenhuma inscrição nova foi necessária.');
         await carregar();
     } catch (error) {
-        mostrarToast('erro', error.message);
+        const disponiveis = Number.isInteger(error.vagasDisponiveis) ? error.vagasDisponiveis : null;
+        const lotado = disponiveis === 0;
+        const excedido = disponiveis !== null && disponiveis > 0;
+        await window.SGI.alert({
+            titulo: lotado ? 'Limite de inscrições atingido' : excedido ? 'Quantidade de jogadores excedida' : 'Não foi possível adicionar estudantes',
+            mensagem: lotado
+                ? 'Não é possível adicionar novos jogadores. Todas as equipes disponíveis nesta modalidade e categoria atingiram o limite máximo de participantes estabelecido.'
+                : excedido
+                    ? `A quantidade de jogadores selecionados ultrapassa o limite disponível para esta modalidade. Existem apenas ${disponiveis} vagas restantes. Ajuste a seleção para continuar.`
+                    : error.message,
+            textoConfirmar: 'Entendido'
+        });
     } finally {
         salvando = false;
         atualizarAcoesSelecao();
@@ -364,5 +422,5 @@ pageScope.listen(document.getElementById('buscaAlunosMobile'), 'input', sincroni
 
 pageScope.listen(window, 'pageshow', carregar);
 
-return {mostrarToast, cardAluno, renderizar, atualizarAcoesSelecao, filtrar, carregar, salvar, idsSelecionadosParaSalvar};
+return {mostrarToast, cardAluno, renderizar, atualizarAcoesSelecao, filtrar, carregar, salvar, idsSelecionadosParaSalvar, capacidadeEquipe};
 });

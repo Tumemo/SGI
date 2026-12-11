@@ -77,7 +77,15 @@ final class ModalidadeController
             return $authorization;
         }
 
-        $id = $this->service->criar($request->allInput());
+        $input = $request->allInput();
+        if (($input['planejamento_obrigatorio'] ?? null) === 1) {
+            \App\Modules\Competicoes\Domain\CronogramaRules::modalidade($input);
+        }
+        if (($input['categorias_id_categoria'] ?? null) === 'todos') {
+            $ids = $this->service->criarEmTodasCategorias($input);
+            return Response::json(['success' => true, 'message' => 'Modalidades criadas!', 'ids' => $ids, 'total' => count($ids)], 201);
+        }
+        $id = $this->service->criar($input);
 
         return Response::json([
             'success' => true,

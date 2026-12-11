@@ -28,6 +28,22 @@ function withCsrf(context) {
 }
 
 const test = playwright.test.extend({
+    page: async ({ page }, use, testInfo) => {
+        // Os cenários gerais testam a ação da tela, não o tour. Feche o tour
+        // automático no contexto de testes; o spec dedicado exercita o modal.
+        if (!testInfo.titlePath.includes('product tour')) {
+            await page.addInitScript(() => {
+                const dismiss = () => {
+                    const root = document.querySelector('dialog.sgi-tour-root[open]');
+                    const cancel = root && root.querySelector('.sgi-tour-cancel');
+                    if (cancel && !cancel.hidden) cancel.click();
+                    else if (root) root.querySelector('.sgi-tour-finish')?.click();
+                };
+                new MutationObserver(dismiss).observe(document, { childList: true, subtree: true });
+            });
+        }
+        await use(page);
+    },
     request: async ({ request }, use) => use(withCsrf(request)),
 });
 

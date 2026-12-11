@@ -609,6 +609,7 @@ class ModalidadesAndEquipesTest
         $foreignEditionId = 0;
         $foreignCategoryId = 0;
         $foreignClassId = 0;
+        $distributionStudentIds = [];
 
         try {
             $database = TestDatabase::connect($databaseName);
@@ -638,7 +639,8 @@ class ModalidadesAndEquipesTest
 
                 $main = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 2, 4, $classId, $marker . ' principal');
                 $wrongCategory = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryB, $typeId, 'MASC', 4, 4, $classId, $marker . ' categoria');
-                $capacity = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 1, 4, $classId, $marker . ' capacidade');
+                $capacity = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 1, 1, $classId, $marker . ' capacidade');
+                $distribution = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 2, 2, $classId, $marker . ' distribuição');
                 $second = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 4, 4, $classId, $marker . ' segunda');
                 $third = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 4, 4, $classId, $marker . ' terceira');
                 $fourth = self::createRosterModality($database, $modalityIds, $teamIds, $editionId, $categoryId, $typeId, 'MASC', 4, 4, $classId, $marker . ' quarta');
@@ -670,6 +672,11 @@ class ModalidadesAndEquipesTest
                 $userIds[] = $capacityFirst;
                 $capacitySecond = self::createRosterStudent($database, $editionId, $classId, '1', '3', 'MASC', $marker . ' vaga dois');
                 $userIds[] = $capacitySecond;
+                for ($index = 1; $index <= 5; $index++) {
+                    $studentId = self::createRosterStudent($database, $editionId, $classId, '1', '3', 'MASC', $marker . ' distribuição ' . $index);
+                    $userIds[] = $studentId;
+                    $distributionStudentIds[] = $studentId;
+                }
                 $maxModalitiesStudent = self::createRosterStudent($database, $editionId, $classId, '1', '3', 'MASC', $marker . ' modalidades');
                 $userIds[] = $maxModalitiesStudent;
                 $nonStudent = self::createRosterStudent($database, $editionId, $classId, '1', '1', 'MASC', $marker . ' colaborador');
@@ -742,12 +749,53 @@ class ModalidadesAndEquipesTest
                 'acao' => 'adicionar_usuarios',
                 'id_equipe' => $capacity['team'],
                 'usuarios' => [$capacitySecond],
+                'distribuir_excedentes' => true,
             ]);
-            Assertions::assertStatus('Inclusão acima da capacidade é recusada', $overCapacity, 400);
+            Assertions::assertStatus('Modalidade de equipe única recusa distribuição sem vaga', $overCapacity, 400);
             Assertions::assert(
                 'Recusa por capacidade não persiste o aluno seguinte',
                 !self::rosterHasMembership($capacity['team'], $capacitySecond),
             );
+
+            $distributed = $admin->postJson('api/v1/equipes', [
+                'acao' => 'adicionar_usuarios',
+                'id_equipe' => $distribution['team'],
+                'usuarios' => array_slice($distributionStudentIds, 0, 4),
+                'distribuir_excedentes' => true,
+            ]);
+            Assertions::assertStatus('Inscrição em lote distribui excedentes pelas equipes disponíveis', $distributed, 200);
+            $distributionMap = $distributed['json']['distribuicao'] ?? [];
+            $distributionDestinations = array_map('intval', array_keys($distributionMap));
+            $distributionSecondTeam = (int) ($distributionDestinations[1] ?? 0);
+            Assertions::assert(
+                'Equipe permitida é criada automaticamente e recebe os excedentes por ordem',
+                $distributionSecondTeam > 0 && $distributionSecondTeam !== $distribution['team']
+                    && count($distributionDestinations) === 2,
+                json_encode($distributionMap, JSON_UNESCAPED_UNICODE),
+            );
+            Assertions::assert(
+                'Distribuição preenche cada equipe até sua capacidade',
+                ($distributionMap[$distribution['team']] ?? []) === array_slice($distributionStudentIds, 0, 2)
+                    && ($distributionMap[$distributionSecondTeam] ?? []) === array_slice($distributionStudentIds, 2, 2),
+                json_encode($distributionMap, JSON_UNESCAPED_UNICODE),
+            );
+            $teamIds[] = $distributionSecondTeam;
+            $overDistributed = $admin->postJson('api/v1/equipes', [
+                'acao' => 'adicionar_usuarios',
+                'id_equipe' => $distribution['team'],
+                'usuarios' => [$distributionStudentIds[4]],
+                'distribuir_excedentes' => true,
+            ]);
+            Assertions::assertStatus('Inscrição acima da capacidade total é recusada', $overDistributed, 400);
+            Assertions::assert('Lote acima da capacidade não persiste inscrição parcial', !self::rosterHasMembership($distribution['team'], $distributionStudentIds[4]) && !self::rosterHasMembership($distributionSecondTeam, $distributionStudentIds[4]));
+            $thirdDistributionTeam = $admin->postJson('api/v1/equipes', [
+                'acao' => 'criar_equipe',
+                'modalidades_id_modalidade' => $distribution['modality'],
+                'turmas_id_turma' => $classId,
+                'nome_equipe' => 'L04 equipe excedente ' . $marker,
+                'status_equipe' => '1',
+            ]);
+            Assertions::assertStatus('Criação manual respeita o máximo configurado de equipes', $thirdDistributionTeam, 400);
 
             foreach ([
                 [$main['team'], 'modalidade um'],

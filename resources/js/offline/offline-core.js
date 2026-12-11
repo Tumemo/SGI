@@ -7,7 +7,7 @@
      no IndexedDB (por URL). Quando offline, a ultima resposta salva
      e devolvida ao front para a tela continuar funcionando.
    - POST/PUT/DELETE: quando offline, a requisicao entra numa fila
-     (IndexedDB). Quando a conexao volta, a fila e enviada em lote.
+     (IndexedDB). Reconexao e envio dependem da acao do operador.
    - Banner de status fixo no topo avisa "Modo offline / Sincronizando".
    - Nenhuma dependencia externa (IndexedDB puro). Nao toca no banco.
    ============================================================ */
@@ -21,8 +21,6 @@
     var STORE_GET = 'api_get_cache';
     var STORE_QUEUE = 'mutation_queue';
     var MAX_TRIES = 5;
-    var RETRY_BASE_MS = 3000;
-    var RETRY_MAX_MS = 60000;
     var REQUEST_TIMEOUT_MS = 20000;
     var HEALTH_TIMEOUT_MS = 5000;
     var MAX_IMPORT_BYTES = 2 * 1024 * 1024;
@@ -128,8 +126,6 @@
         nextRetryAt: 0
     };
     var listeners = [];
-    var retryTimer = null;
-    var retryDelay = RETRY_BASE_MS;
     var healthPromise = null;
     var coordDbPromise = null;
     var leaseGeneration = 0;
@@ -152,14 +148,12 @@
 
     function marcarSoftOffline() {
         state.softOffline = true;
-        state.softOfflineUntil = Date.now() + 15000;
+        state.online = false;
+        state.softOfflineUntil = 0;
         notify();
     }
 
     function estaSoftOffline() {
-        if (state.softOffline && Date.now() > state.softOfflineUntil) {
-            state.softOffline = false;
-        }
         return state.softOffline;
     }
 
@@ -421,9 +415,9 @@
                 tx.onabort = function () { reject(tx.error || new Error('Reserva de sincronização abortada.')); };
             });
         }).catch(function () {
-            // A coordenação é uma proteção adicional. Se o banco auxiliar não
-            // puder ser aberto, a fila principal continua disponível na aba.
-            return true;
+            coordDbPromise = null;
+            state.lastSyncError = 'A reserva de sincronização está indisponível. As operações continuam preservadas.';
+            return false;
         });
     }
 
@@ -458,9 +452,8 @@
                 req.onerror = function () { resolve(false); };
             });
         }).catch(function () {
-            // Se o banco auxiliar ficou indisponível, a idempotência do
-            // servidor continua sendo a última proteção contra replay.
-            return true;
+            coordDbPromise = null;
+            return false;
         });
     }
 
@@ -483,7 +476,7 @@
                 tx.onerror = function () { resolve(false); };
                 tx.onabort = function () { resolve(false); };
             });
-        }).catch(function () { return true; });
+        }).catch(function () { coordDbPromise = null; return false; });
     }
 
     /* ------------------------- IndexedDB ------------------------- */
@@ -600,6 +593,10 @@
                             store.delete(item.id);
                             return;
                         }
+                        if (!item.session && mutationId(item).indexOf(SESSION_KEY + '-') === 0) {
+                            item.session = SESSION_KEY;
+                            store.put(item);
+                        }
                         if (String(item.session || '') === SESSION_KEY) todos.push(item);
                     });
                 };
@@ -676,13 +673,11 @@
         return idbQueueAll().then(function (q) {
             state.pending = q.length;
             state.needsReview = q.filter(function (item) { return item && item.needsReview; }).length;
-            // Uma mutação que exige revisão pode depender das anteriores. Para
-            // preservar a ordem, a retomada automática para até o usuário
-            // revisar ou pedir uma nova tentativa manual.
+            // Uma mutação que exige revisão pode depender das anteriores.
+            // O indicador permanece para o operador decidir o próximo envio.
             state.retryablePending = state.needsReview ? 0 : q.length;
             if (!state.pending) {
                 state.lastSyncError = '';
-                clearSyncRetry();
             }
             return q;
         });
@@ -694,33 +689,78 @@
         return nome ? String(headers[nome] || '') : '';
     }
 
+    function recoveryPath(url) {
+        var parsed = new URL(url, window.location.href);
+        var match = /\/api\/(?:v1\/)?[^?#]*$/.exec(parsed.pathname);
+        if (!match) return url;
+        var aliases = {
+            '/api/lancar_resultado.php': '/api/v1/resultados',
+            '/api/ocorrencias.php': '/api/v1/ocorrencias',
+            '/api/ocorrencias_turmas.php': '/api/v1/ocorrencias-turmas',
+            '/api/jogos.php': '/api/v1/jogos',
+            '/api/partidas.php': '/api/v1/partidas',
+            '/api/sincronizar_chaveamento.php': '/api/v1/sincronizacao/chaveamento'
+        };
+        return (aliases[match[0]] || match[0]) + parsed.search;
+    }
+
+    function portableItem(item, items) {
+        var headers = {};
+        headers['X-SGI-Mutation-Id'] = mutationId(item);
+        var contentType = localizarCabecalho(item.headers, 'Content-Type');
+        if (contentType) headers['Content-Type'] = item.headers[contentType];
+        if (item.body != null && typeof item.body !== 'string') throw new Error('Corpo binário exige recuperação no dispositivo original.');
+        var dependency = item.dependsOn && Object.assign({}, item.dependsOn);
+        if (dependency) {
+            var parent = items.find(function (candidate) { return Number(candidate.id) === Number(dependency.mutationId); });
+            dependency.operationId = dependency.operationId || (parent && mutationId(parent)) || null;
+            delete dependency.mutationId;
+            // O destino verifica novamente qualquer confirmação remota.
+            delete dependency.resolvedId;
+            if (dependency.receipt) {
+                dependency.receipt = Object.assign({}, dependency.receipt, { path: recoveryPath(dependency.receipt.path) });
+            }
+        }
+        return {
+            method: item.method, url: recoveryPath(item.url), body: item.body, headers: headers,
+            sourceTemporaryId: item.sourceTemporaryId || (item.id ? 'temp_' + item.id : null),
+            createdAt: item.createdAt, dependsOn: dependency || null, expectedState: item.expectedState || null,
+            dispatchBody: item.dispatchBody,
+            recoveryError: item.recoveryError || '',
+            diagnostics: { message: item.lastError || '', status: item.lastStatus || 0 }
+        };
+    }
+
     function exportPending() {
-        return idbQueueAll().then(function (items) {
-            return {
-                schemaVersion: 1,
-                exportedAt: new Date().toISOString(),
-                items: (items || []).map(function (item) {
-                    var safe = Object.assign({}, item);
-                    delete safe.id;
-                    delete safe.session;
-                    var headers = copiarCabecalhos(safe.headers);
-                    var safeHeaders = {};
-                    Object.keys(headers).forEach(function (name) {
-                        var lower = name.toLowerCase();
-                        if (lower === 'x-sgi-mutation-id' || lower === 'content-type' || lower === 'accept') {
-                            safeHeaders[name] = headers[name];
-                        }
-                    });
-                    safe.headers = safeHeaders;
-                    return safe;
-                })
-            };
+        return Promise.all([idbQueueAll(), openDB()]).then(function (values) {
+            var items = values[0], db = values[1];
+            var payload = { schemaVersion: 2, owner: SESSION_KEY, exportedAt: new Date().toISOString(), items: ordenarFila(items).map(function (item) { return portableItem(item, items); }), drafts: [] };
+            var layer = window.SGIDataLayer;
+            var local = layer && layer.read ? Promise.all(['jogos', 'partidas', 'pontos', 'ocorrencias'].map(function (store) {
+                return layer.read(store).then(function (rows) { return { store: store, rows: rows.filter(function (row) { return row._pendente === true || row._local === true; }) }; });
+            })) : Promise.resolve([]);
+            return local.then(function (drafts) {
+                payload.drafts = drafts;
+                return new Promise(function (resolve, reject) {
+                    var request = db.transaction(STORE_GET, 'readonly').objectStore(STORE_GET).getAll();
+                    request.onsuccess = function () {
+                        request.result.filter(function (row) { return row.url.indexOf(cacheKey('recovery-drafts|')) === 0; }).forEach(function (row) {
+                            (row.drafts || []).forEach(function (draft) {
+                                if (!payload.drafts.some(function (existing) { return JSON.stringify(existing) === JSON.stringify(draft); })) payload.drafts.push(draft);
+                            });
+                        });
+                        if (payload.items.length > MAX_IMPORT_ITEMS || new Blob([JSON.stringify(payload)]).size > MAX_IMPORT_BYTES) { reject(new Error('Arquivo excede o limite de recuperação. Preserve o dispositivo original.')); return; }
+                        resolve(payload);
+                    };
+                    request.onerror = function () { reject(request.error); };
+                });
+            });
         });
     }
 
     function downloadPending() {
         return exportPending().then(function (payload) {
-            var text = JSON.stringify(payload, null, 2);
+            var text = JSON.stringify(payload);
             if (typeof Blob === 'undefined' || !window.URL || typeof window.URL.createObjectURL !== 'function') return payload;
             var blob = new Blob([text], { type: 'application/json;charset=utf-8' });
             var url = window.URL.createObjectURL(blob);
@@ -735,99 +775,118 @@
         });
     }
 
-    function importarPendencias(input) {
-        if (typeof input === 'string' && input.length > MAX_IMPORT_BYTES) {
-            return Promise.reject(new Error('O arquivo de pendências excede o limite de 2 MB.'));
-        }
-        if (input && Number(input.size) > MAX_IMPORT_BYTES) {
-            return Promise.reject(new Error('O arquivo de pendências excede o limite de 2 MB.'));
-        }
-        var textoPromise = typeof input === 'string' ? Promise.resolve(input) :
+    function lerPacote(input) {
+        var text = typeof input === 'string' ? Promise.resolve(input) :
             (input && typeof input.text === 'function' ? input.text() : Promise.reject(new Error('Arquivo de pendências inválido.')));
-        return textoPromise.then(function (texto) {
+        return text.then(function (value) {
+            if (new Blob([value]).size > MAX_IMPORT_BYTES) throw new Error('O arquivo de pendências excede o limite de 2 MB.');
             var payload;
-            try { payload = JSON.parse(texto); } catch (e) { throw new Error('O arquivo de pendências não contém JSON válido.'); }
-            if (!payload || Number(payload.schemaVersion) !== 1 || !Array.isArray(payload.items)) {
+            try { payload = JSON.parse(value); } catch (_) { throw new Error('O arquivo de pendências não contém JSON válido.'); }
+            if (!payload || [1, 2].indexOf(Number(payload.schemaVersion)) === -1 || !Array.isArray(payload.items)) {
                 throw new Error('Versão ou estrutura de pendências não reconhecida.');
             }
-            if (payload.items.length > MAX_IMPORT_ITEMS) {
-                throw new Error('O arquivo de pendências contém itens demais.');
+            if (payload.items.length > MAX_IMPORT_ITEMS) throw new Error('O arquivo de pendências contém itens demais.');
+            if (payload.owner && payload.owner !== SESSION_KEY) throw new Error('O arquivo pertence a outro operador ou a uma credencial anterior.');
+            var keys = new Set();
+            payload.items.forEach(function (item) {
+                if (!item || typeof item.url !== 'string' || typeof item.body !== 'string' || !isMutation(item.method)) {
+                    throw new Error('O arquivo contém uma operação inválida.');
+                }
+                var path = recoveryPath(item.url);
+                if (isPasswordChangeEndpoint(path)) throw new Error('Arquivos de pendências não podem conter troca de senha.');
+                var key = mutationId(item);
+                if (!key.startsWith(SESSION_KEY + '-')) throw new Error('A pendência pertence a outro operador ou não possui identidade.');
+                if (keys.has(key)) throw new Error('Identidade de operação repetida no arquivo.');
+                keys.add(key);
+            });
+            return {
+                payload: payload,
+                text: JSON.stringify(Object.assign({}, payload, {
+                    items: ordenarFila(payload.items.map(function (item) {
+                        return Object.assign({}, item, { url: recoveryPath(item.url) });
+                    }))
+                }))
+            };
+        });
+    }
+
+    function mesmasPendenciasDoArquivo(payload, queue) {
+        var queued = new Map(queue.map(function (item) { return [mutationId(item), item]; }));
+        return payload.items.map(function (item) {
+            var previous = queued.get(mutationId(item));
+            if (previous && (item.method !== previous.method || recoveryPath(item.url) !== recoveryPath(previous.url)
+                || item.body !== previous.body || (item.dispatchBody !== undefined && previous.dispatchBody !== undefined
+                    && item.dispatchBody !== previous.dispatchBody))) {
+                throw new Error('Conflito de conteúdo para a operação ' + mutationId(item));
             }
-            if (payload.items.some(function (item) {
-                return item && isPasswordChangeEndpoint(item.url);
-            })) {
-                throw new Error('Arquivos de pendências não podem conter troca de senha. Faça a alteração conectado ao SGI.');
-            }
-            return idbQueueAll().then(function (atuais) {
-                var conhecidos = {};
-                (atuais || []).forEach(function (item) { var id = mutationId(item); if (id) conhecidos[id] = true; });
-                var aceitos = 0;
-                return payload.items.reduce(function (chain, original) {
-                    return chain.then(function () {
-                        var item = Object.assign({}, original || {});
-                        var id = mutationId(item);
-                        if (!id || (id !== SESSION_KEY && id.indexOf(SESSION_KEY + '-') !== 0)) {
-                            throw new Error('A pendência pertence a outro operador ou não possui identidade.');
-                        }
-                        item.method = String(item.method || '').toUpperCase();
-                        if (!isMutation(item.method)) throw new Error('O arquivo contém uma operação que não pode ser sincronizada.');
-                        if (!item.url || !isSameOrigin(item.url)) throw new Error('O arquivo contém uma URL fora do servidor SGI local.');
-                        var incomingHeaders = copiarCabecalhos(item.headers);
-                        var safeHeaders = {};
-                        Object.keys(incomingHeaders).forEach(function (name) {
-                            var lower = name.toLowerCase();
-                            if (lower === 'x-sgi-mutation-id' || lower === 'content-type' || lower === 'accept') {
-                                safeHeaders[name] = incomingHeaders[name];
-                            }
-                        });
-                        item.headers = safeHeaders;
-                        if (conhecidos[id]) return;
-                        delete item.id;
-                        item.session = SESSION_KEY;
-                        item.needsReview = !!item.needsReview;
-                        item.projectionPending = item.projectionPending !== false;
-                        item.tries = Number(item.tries) || 0;
-                        return idbQueueAdd(item).then(function () {
-                            conhecidos[id] = true;
-                            aceitos++;
-                        });
-                    });
-                }, Promise.resolve()).then(function () {
-                    return refreshPending().then(function () {
-                        notify();
-                        avisarAbas('queue-changed');
-                        return { imported: aceitos, pending: state.pending };
-                    });
-                });
+            return previous;
+        }).filter(Boolean);
+    }
+
+    function enviarPacote(packageData, preview) {
+        return fetchComTimeout(aplicacaoUrl('/api/v1/sincronizacao/importar') + (preview ? '?preview=1' : ''), {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-SGI-CSRF': window.SGI_CSRF_TOKEN || '' },
+            body: packageData.text
+        }, REQUEST_TIMEOUT_MS).then(function (response) {
+            return response.json().then(function (result) {
+                if (!response.ok || !result || result.success !== true
+                    || result.found !== packageData.payload.items.length
+                    || (!preview && result.applied + result.confirmed !== result.found)) {
+                    throw new Error(result && result.message || 'O servidor não confirmou o lote de recuperação.');
+                }
+                return result;
             });
         });
     }
 
-    function clearSyncRetry() {
-        if (retryTimer) {
-            clearTimeout(retryTimer);
-            retryTimer = null;
-        }
-        retryDelay = RETRY_BASE_MS;
-        state.nextRetryAt = 0;
+    function previewPending(input) {
+        return lerPacote(input).then(function (packageData) {
+            return idbQueueAll().then(function (queue) {
+                mesmasPendenciasDoArquivo(packageData.payload, queue);
+                return enviarPacote(packageData, true);
+            });
+        });
     }
 
-    function scheduleSyncRetry() {
-        if (retryTimer || !state.online || state.retryablePending <= 0) return;
-        var delay = retryDelay;
-        retryDelay = Math.min(RETRY_MAX_MS, retryDelay * 2);
-        state.nextRetryAt = Date.now() + delay;
-        retryTimer = setTimeout(function () {
-            retryTimer = null;
-            state.nextRetryAt = 0;
-            if (navigator.onLine === false) {
-                state.online = false;
-                notify();
-                return;
-            }
-            syncQueue();
-        }, delay);
-        notify();
+    function importarPendencias(input) {
+        if (input && Number(input.size) > MAX_IMPORT_BYTES) return Promise.reject(new Error('O arquivo de pendências excede o limite de 2 MB.'));
+        return lerPacote(input).then(function (packageData) {
+            if (syncing) throw new Error('Aguarde a sincronização em andamento.');
+            return adquirirReservaSync().then(function (acquired) {
+                if (!acquired) throw new Error('Outra aba está sincronizando. Tente novamente.');
+                syncing = true;
+                var renewal = setInterval(function () { renovarReservaSync(); }, Math.floor(COORD_LEASE_MS / 3));
+                return idbQueueAll().then(function (queue) {
+                    var matching = mesmasPendenciasDoArquivo(packageData.payload, queue);
+                    return enviarPacote(packageData, false).then(function (result) {
+                        // Projeções e dependentes preexistentes são reconciliados pelo fluxo normal.
+                        // O lote já possui recibos persistidos e pode ser consultado novamente.
+                        return matching.reduce(function (chain, item) {
+                            return chain.then(function () {
+                                return consultarRecibo({
+                                    method: item.method, path: recoveryPath(item.url), operationId: mutationId(item),
+                                    body: item.dispatchBody || item.body
+                                }).then(function (receipt) {
+                                    if (receipt.committed) {
+                                        return confirmarProjecaoRemota(item, JSON.stringify(receipt.receipt.payload),
+                                            receipt.receipt.payload, { synced: 0, failed: 0 });
+                                    }
+                                }).catch(function () {});
+                            });
+                        }, Promise.resolve()).then(function () {
+                            return refreshPending().then(function () { return result; });
+                        });
+                    });
+                }).finally(function () {
+                    clearInterval(renewal);
+                    syncing = false;
+                    notify();
+                    avisarAbas('queue-changed');
+                    return liberarReservaSync();
+                });
+            });
+        });
     }
 
     /* ------------------------- Fila de mutacoes ------------------------- */
@@ -897,11 +956,23 @@
                     return Number(pendente.id) === idPai && pendente.method === 'POST' && fileFromUrl(pendente.url) === arquivoCriacao;
                 })[0];
                 if (criacao) {
-                    item.dependsOn = { mutationId: criacao.id, tempId: idCriacaoTemporaria, field: arquivoCriacao === 'pontos' ? 'id_ponto' : 'id_ocorrencia' };
+                    item.dependsOn = { operationId: mutationId(criacao), mutationId: criacao.id, tempId: idCriacaoTemporaria, field: arquivoCriacao === 'pontos' ? 'id_ponto' : 'id_ocorrencia' };
                 }
             })
             : Promise.resolve();
-        return dependencia.then(function () { return idbQueueAdd(item); }).then(function (id) {
+        return dependencia.then(function () {
+            var store = arquivo === 'ocorrencias' ? 'ocorrencias' : (arquivo === 'jogos' ? 'jogos' : null);
+            if (method !== 'PUT' || !store || !window.SGIDataLayer || !window.SGIDataLayer.read || !bodyJson) return;
+            return window.SGIDataLayer.read(store).then(function (rows) {
+                var idField = store === 'jogos' ? 'id_jogo' : 'id_ocorrencia';
+                var previous = rows.find(function (row) { return String(row[idField]) === String(bodyJson[idField]); });
+                if (!previous) return;
+                item.expectedState = {};
+                var fields = store === 'jogos' ? ['status_jogo', 'tempo_restante_jogo', 'duracao_jogo', 'tempo_extra_jogo'] : ['titulo_ocorrencia', 'descricao_ocorrencia', 'penalidade', 'status_ocorrencia'];
+                fields.forEach(function (field) { if (previous[field] !== undefined) item.expectedState[field] = previous[field]; });
+                if (item.expectedState.descricao_ocorrencia) item.expectedState.descricao_ocorrencia = item.expectedState.descricao_ocorrencia.replace(/^(?:\[JOGO:-?\d+\])?(?:\[TURMA:\d+\])?/, '');
+            });
+        }).then(function () { return idbQueueAdd(item); }).then(function (id) {
             item.id = id;
             var projection = (window.SGIDataLayer && window.SGIDataLayer.onQueued)
                 ? window.SGIDataLayer.onQueued(item)
@@ -923,7 +994,6 @@
         }).then(function () {
             notify();
             avisarAbas('queue-changed');
-            scheduleSyncRetry();
             return item;
         });
     }
@@ -936,21 +1006,35 @@
         catch (e) { return {}; }
     }
 
-    function corpoComDependenciaResolvida(item) {
-        var dependencia = item && item.dependsOn;
-        if (!dependencia) return Promise.resolve({ ok: true, body: item.body });
-        if (dependencia.resolvedId == null || dependencia.resolvedId === '') {
-            return Promise.resolve({
-                ok: false,
-                message: 'Esta alteração depende de uma criação que ainda não foi confirmada pelo servidor.'
+    function consultarRecibo(descriptor) {
+        return fetchComTimeout(aplicacaoUrl('/api/v1/sincronizacao/recibo'), {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-SGI-CSRF': window.SGI_CSRF_TOKEN || '' },
+            body: JSON.stringify(descriptor)
+        }, REQUEST_TIMEOUT_MS).then(function (response) {
+            return response.json().then(function (json) {
+                if (!response.ok || json.success !== true) { var error = new Error(json.message || 'O servidor não confirmou o recibo.'); error.status = response.status; throw error; }
+                return json;
             });
-        }
-        var body = bodyAsJson(item);
-        if (!body || typeof body !== 'object') {
-            return Promise.resolve({ ok: false, message: 'O corpo da edição offline não pôde ser reconstituído.' });
-        }
-        body[dependencia.field || 'id_ocorrencia'] = dependencia.resolvedId;
-        return Promise.resolve({ ok: true, body: JSON.stringify(body) });
+        });
+    }
+
+    function corpoComDependenciaResolvida(item) {
+        if (item.recoveryError) return Promise.resolve({ ok: false, message: item.recoveryError });
+        var dependency = item && item.dependsOn;
+        if (!dependency) return Promise.resolve({ ok: true, body: item.body });
+        var resolved = dependency.resolvedId;
+        var receipt = resolved ? Promise.resolve(resolved) : (dependency.receipt
+            ? consultarRecibo(dependency.receipt).then(function (result) { return result.committed && result.receipt.payload.id; })
+            : Promise.resolve(null));
+        return receipt.then(function (id) {
+            if (!id || !Number.isSafeInteger(Number(id)) || Number(id) <= 0) return { ok: false, message: 'Dependência sem confirmação. Recupere a criação original ou o recibo no dispositivo de origem.' };
+            dependency.resolvedId = Number(id);
+            var body = bodyAsJson(item);
+            if (!body || typeof body !== 'object') return { ok: false, message: 'Corpo da edição inválido.' };
+            body[dependency.field] = Number(id);
+            return { ok: true, body: JSON.stringify(body) };
+        });
     }
 
     function fileFromUrl(url) {
@@ -988,6 +1072,13 @@
         return fileFromUrl(item.url) === 'resultados' && Number(bodyAsJson(item).id_jogo) < 0;
     }
 
+    function gameOrderKey(item) {
+        var data = bodyAsJson(item);
+        var id = data.id_jogo || data.jogos_id_jogo;
+        if (!id || ['jogos', 'pontos', 'resultados', 'partidas'].indexOf(fileFromUrl(item.url)) === -1) return null;
+        return Number(id) > 0 ? 'game|' + id : 'local|' + (data.id_modalidade || (data._contexto_offline && data._contexto_offline.modalidades_id_modalidade) || '') + '|' + id;
+    }
+
     function ordenarFila(queue) {
         var pendentes = (queue || []).slice().sort(function (a, b) {
             var criadoA = Number(a.createdAt) || 0;
@@ -1006,8 +1097,24 @@
         while (pendentes.length) {
             var index = pendentes.findIndex(function (item) {
                 var criacao = criacoes[tempGameKey(item)];
-                return !criacao || materializaJogoTemporario(item) || pendentes.indexOf(criacao) === -1;
+                var dependency = item.dependsOn;
+                var data = bodyAsJson(item);
+                var phase = /MM:(\d+):(\d+):[NB]$/.exec(String(data.nome_jogo || ''));
+                var earlierPhase = materializaJogoTemporario(item) && phase && pendentes.some(function (candidate) {
+                    if (candidate === item || fileFromUrl(candidate.url) !== 'resultados') return false;
+                    var child = bodyAsJson(candidate);
+                    var tag = /MM:(\d+):(\d+):[NB]$/.exec(String(child.nome_jogo || ''));
+                    return tag && String(child.id_modalidade) === String(data.id_modalidade) && Number(tag[1]) === Number(phase[1]) * 2 && Math.floor(Number(tag[2]) / 2) === Number(phase[2]);
+                });
+                var parent = dependency && pendentes.find(function (candidate) {
+                    return dependency.operationId ? mutationId(candidate) === dependency.operationId : Number(candidate.id) === Number(dependency.mutationId);
+                });
+                return !earlierPhase && !parent && (!criacao || materializaJogoTemporario(item) || pendentes.indexOf(criacao) === -1);
             });
+            if (index === -1) {
+                pendentes.forEach(function (item) { item.recoveryError = 'Dependência circular ou bloqueada por ciclo.'; });
+                return ordenada.concat(pendentes);
+            }
             ordenada.push(pendentes.splice(index, 1)[0]);
         }
         return ordenada;
@@ -1027,7 +1134,7 @@
                 // HTTP 200 sozinho não confirma uma mutação: pode conter HTML,
                 // JSON incompleto ou uma resposta de erro sem campo success.
                 semanticOk: !redirecionouParaLogin && !!json && typeof json === 'object' &&
-                    !Array.isArray(json) && json.success !== false && json.status !== 'erro' &&
+                    !Array.isArray(json) && json.offline !== true && json.queued !== true && json.success !== false && json.status !== 'erro' &&
                     (json.success === true || json.status === 'sucesso')
             };
         });
@@ -1062,12 +1169,14 @@
         if (item.needsReview) summary.needsReview += 1;
         else summary.failed += 1;
         return idbQueueUpdate(item).then(function () {
-            throw erroInterrompeFila(!item.needsReview, item.lastError);
+            var error = erroInterrompeFila(!item.needsReview, item.lastError);
+            error.localFailure = item.needsReview && item.lastStatus !== 401 && item.lastStatus !== 403;
+            throw error;
         });
     }
 
     function confirmarProjecaoRemota(item, text, json, summary) {
-        var projection = (window.SGIDataLayer && window.SGIDataLayer.onSynced)
+        var projection = (!item.recovery && window.SGIDataLayer && window.SGIDataLayer.onSynced)
             ? window.SGIDataLayer.onSynced(item, text, json || {})
             : null;
         function resolverDependentes() {
@@ -1075,9 +1184,10 @@
             if ((arquivo !== 'ocorrencias' && arquivo !== 'pontos') || item.method !== 'POST' || !json || !json.id) return Promise.resolve();
             return idbQueueAll().then(function (fila) {
                 return Promise.all((fila || []).filter(function (pendente) {
-                    return pendente.dependsOn && Number(pendente.dependsOn.mutationId) === Number(item.id);
+                    return pendente.dependsOn && (pendente.dependsOn.operationId ? pendente.dependsOn.operationId === mutationId(item) : Number(pendente.dependsOn.mutationId) === Number(item.id));
                 }).map(function (pendente) {
                     pendente.dependsOn.resolvedId = json.id;
+                    pendente.dependsOn.receipt = { method: item.method, path: new URL(item.url, window.location.href).pathname, operationId: mutationId(item), body: item.dispatchBody == null ? item.body : item.dispatchBody };
                     return idbQueueUpdate(pendente);
                 }));
             });
@@ -1147,14 +1257,31 @@
             // Older queue records may not have an identity. Persist the one
             // generated here before sending so a lost response cannot create a
             // different operation on the next retry.
+            if (item.recovery) {
+                headers['X-SGI-Recovery'] = '1';
+                var expected = item.expectedState;
+                if (!expected && item.dependsOn && item.dependsOn.receipt) {
+                    var producerBody = JSON.parse(item.dependsOn.receipt.body);
+                    expected = { titulo_ocorrencia: producerBody.titulo_ocorrencia, descricao_ocorrencia: producerBody.descricao_ocorrencia, penalidade: producerBody.penalidade || 0, status_ocorrencia: '1' };
+                }
+                if (expected) headers['X-SGI-Recovery-Base'] = btoa(unescape(encodeURIComponent(JSON.stringify(expected))));
+            }
             item.headers = headers;
+            if (item.dispatchBody === undefined) item.dispatchBody = corpo.body;
             return idbQueueUpdate(item).then(function () {
-                return fetchComTimeout(item.url, {
+                var receipt = item.recovery ? consultarRecibo({
+                    method: item.method, path: new URL(item.url, window.location.href).pathname,
+                    operationId: mutationId(item), body: item.dispatchBody || ''
+                }) : Promise.resolve(null);
+                return receipt.then(function (result) {
+                    if (result && result.committed) return new Response(JSON.stringify(result.receipt.payload), { status: result.receipt.status, headers: { 'Content-Type': 'application/json' } });
+                    return fetchComTimeout(item.url, {
                     method: item.method,
                     headers: headers,
-                    body: corpo.body == null ? undefined : corpo.body,
+                    body: item.dispatchBody == null ? undefined : item.dispatchBody,
                     credentials: 'same-origin'
-                }, REQUEST_TIMEOUT_MS);
+                    }, REQUEST_TIMEOUT_MS);
+                });
             });
         }).then(lerRespostaSincronizacao).then(function (info) {
             return verificarReservaSync().then(function (ok) {
@@ -1162,6 +1289,10 @@
                 return info;
             });
         }).then(function (info) {
+            var resource = fileFromUrl(item.url);
+            var createsEntity = item.method === 'POST' && ['ocorrencias', 'pontos', 'ocorrencias-turmas'].indexOf(resource) !== -1;
+            if (createsEntity && (!info.json || !Number.isSafeInteger(Number(info.json.id)) || Number(info.json.id) <= 0)) info.semanticOk = false;
+            if (resource === 'resultados' && Number(bodyAsJson(item).id_jogo) < 0 && (!info.json || !Number.isSafeInteger(Number(info.json.id_jogo)) || Number(info.json.id_jogo) <= 0)) info.semanticOk = false;
             if (info.httpOk && info.semanticOk) {
                 return confirmarProjecaoRemota(item, info.text, info.json, summary);
             }
@@ -1176,8 +1307,9 @@
             });
         }).catch(function (err) {
             if (err && err.__sgiSyncHalt) throw err;
-            marcarSoftOffline();
+            if (!err.status || err.status >= 500) marcarSoftOffline();
             return registrarFalha(item, summary, {
+                status: err.status || 0, needsReview: err.status >= 400 && err.status < 500,
                 message: String((err && err.message) || err || 'Erro de rede durante a sincronização.')
             });
         });
@@ -1225,21 +1357,31 @@
         }).then(function (queue) {
             if (!queue) return;
             if (!queue.length) return;
-            if (!force && queue.some(function (item) { return item.needsReview; })) return;
+
             queue = ordenarFila(queue);
             var chain = Promise.resolve();
+            var blockedGames = new Set();
             queue.forEach(function (item) {
                 chain = chain.then(function () {
                     // Uma criação pode resolver referências de uma mutação
                     // dependente enquanto a fila já está em execução. Releia
                     // o item antes de enviá-lo para não usar a cópia antiga
                     // capturada pelo primeiro snapshot da fila.
+                    if (!force && item.needsReview) { var skippedKey = gameOrderKey(item); if (skippedKey) blockedGames.add(skippedKey); return; }
                     return idbQueueAll().then(function (atualizada) {
                         return (atualizada || []).filter(function (pendente) {
                             return Number(pendente.id) === Number(item.id);
                         })[0] || item;
                     }).then(function (atual) {
-                        return processarItemDaFila(atual, summary);
+                        if (item.recoveryError) atual.recoveryError = item.recoveryError;
+                        var key = gameOrderKey(atual);
+                        var operation = key && blockedGames.has(key)
+                            ? registrarFalha(atual, summary, { status: 409, needsReview: true, message: 'Uma operação anterior deste jogo exige revisão. As operações de outros jogos continuam disponíveis.' })
+                            : processarItemDaFila(atual, summary);
+                        return operation.catch(function (error) {
+                            if (!error.localFailure) throw error;
+                            if (key) blockedGames.add(key);
+                        });
                     });
                 });
             });
@@ -1255,7 +1397,6 @@
             .then(function () { return refreshPending(); })
             .then(function () {
                 summary.pending = state.pending;
-                if (state.retryablePending > 0) scheduleSyncRetry();
                 if (renovacao) clearInterval(renovacao);
                 if (reservaPerdida) {
                     summary.failed += 1;
@@ -1303,7 +1444,7 @@
         }
 
         if (!isSameOrigin(url)) {
-            if (navigator.onLine === false || estaSoftOffline() || servidorIndisponivel()) {
+            if (!state.online || navigator.onLine === false || estaSoftOffline() || servidorIndisponivel()) {
                 return Promise.resolve(new Response('', { status: 200, headers: { 'Content-Type': 'text/plain' } }));
             }
             return originalFetch(input, init).catch(function () {
@@ -1315,7 +1456,7 @@
         if (method === 'GET') {
             // Não tente a rede quando o navegador já informou que está
             // desconectado ou quando a rede está inalcançável (softOffline).
-            if (navigator.onLine === false || estaSoftOffline() || servidorIndisponivel()) {
+            if (!state.online || navigator.onLine === false || estaSoftOffline() || servidorIndisponivel()) {
                 return idbGet(absUrl).then(function (cached) {
                     if (cached) {
                         return new Response(cached.text, {
@@ -1335,7 +1476,6 @@
                 });
             }
             return fetchComTimeout(input, init, REQUEST_TIMEOUT_MS).then(function (res) {
-                state.softOffline = false;
                 if (res && res.ok) {
                     var clone = res.clone();
                     // O preload só é considerado concluído depois que a
@@ -1409,7 +1549,7 @@
                 var ehNegativo = idJogoTemporario || absUrl.indexOf('id_jogo=-') > -1;
                 function enfileirar() {
                     return queueMutation(method, absUrl, body, init.headers).then(function (item) {
-                        return fakeResponse({ success: true, offline: true, queued: true, mutation_id: item.id, mensagem: 'Salvo localmente. Sera sincronizado quando houver conexao.' });
+                        return fakeResponse({ success: true, offline: true, queued: true, mutation_id: item.id, mensagem: 'Salvo localmente. Use Sincronizar agora após reconectar.' });
                     });
                 }
                 if (!state.online || navigator.onLine === false || estaSoftOffline() || servidorIndisponivel() || ehNegativo || state.pending > 0 || syncing) {
@@ -1468,6 +1608,15 @@
                 }
 
                 if (_method === 'GET') {
+                    if (!state.online || navigator.onLine === false || servidorIndisponivel()) {
+                        idbGet(absUrl).then(function (cached) {
+                            return cached || idbFindUrl(absUrl);
+                        }).then(function (cached) {
+                            if (cached) fakeXHRResponse(xhr, cached.text, cached.status || 200, cached.contentType || 'application/json');
+                            else fakeXHRResponse(xhr, '', 503, 'text/plain');
+                        }).catch(function () { fakeXHRResponse(xhr, '', 503, 'text/plain'); });
+                        return undefined;
+                    }
                     var h = function () {
                         if (xhr.readyState === 4) {
                             xhr.removeEventListener('readystatechange', h);
@@ -1486,9 +1635,12 @@
                     return send.call(xhr, body);
                 }
 
-                if (isMutation(_method) && (!state.online || state.pending > 0 || syncing || servidorIndisponivel())) {
-                    queueMutation(_method, absUrl, _body, _headers).then(function () {
-                        fakeXHRResponse(xhr);
+                if (isMutation(_method)) {
+                    wrappedFetch(absUrl, { method: _method, headers: _headers || {}, body: _body }).then(function (response) {
+                        return response.text().then(function (text) { fakeXHRResponse(xhr, text, response.status, response.headers.get('Content-Type')); });
+                    }).catch(function () {
+                        xhr.dispatchEvent(new Event('error'));
+                        xhr.dispatchEvent(new Event('loadend'));
                     });
                     return undefined;
                 }
@@ -1505,19 +1657,29 @@
         });
     }
 
-    function fakeXHRResponse(xhr) {
-        var payload = JSON.stringify({ success: true, offline: true, queued: true, mensagem: 'Salvo localmente. Sera sincronizado quando houver conexao.' });
+    function fakeXHRResponse(xhr, body, status, contentType) {
+        var payload = body === undefined
+            ? JSON.stringify({ success: true, offline: true, queued: true, mensagem: 'Salvo localmente. Use Sincronizar agora após reconectar.' })
+            : body;
+        var codigo = status || 200;
+        var tipo = contentType || 'application/json';
         try {
             Object.defineProperty(xhr, 'readyState', { configurable: true, get: function () { return 4; } });
-            Object.defineProperty(xhr, 'status', { configurable: true, get: function () { return 200; } });
+            Object.defineProperty(xhr, 'status', { configurable: true, get: function () { return codigo; } });
             Object.defineProperty(xhr, 'responseText', { configurable: true, get: function () { return payload; } });
-            Object.defineProperty(xhr, 'response', { configurable: true, get: function () { return payload; } });
-            Object.defineProperty(xhr, 'statusText', { configurable: true, get: function () { return 'OK'; } });
-            xhr.getResponseHeader = function () { return 'application/json'; };
-            xhr.getAllResponseHeaders = function () { return 'Content-Type: application/json\r\n'; };
+            Object.defineProperty(xhr, 'response', { configurable: true, get: function () { if (xhr.responseType === 'json') { try { return JSON.parse(payload); } catch (_) { return null; } } return payload; } });
+            Object.defineProperty(xhr, 'statusText', { configurable: true, get: function () { return codigo === 200 ? 'OK' : 'Offline'; } });
+            xhr.getResponseHeader = function () { return tipo; };
+            xhr.getAllResponseHeaders = function () { return 'Content-Type: ' + tipo + '\r\n'; };
         } catch (e) { /* noop */ }
 
         setTimeout(function () {
+            if (typeof xhr.dispatchEvent === 'function' && typeof Event === 'function') {
+                xhr.dispatchEvent(new Event('readystatechange'));
+                xhr.dispatchEvent(new Event('load'));
+                xhr.dispatchEvent(new Event('loadend'));
+                return;
+            }
             var evt = { target: xhr };
             if (typeof xhr.onreadystatechange === 'function') xhr.onreadystatechange.call(xhr, evt);
             if (typeof xhr.onload === 'function') xhr.onload.call(xhr, evt);
@@ -1600,6 +1762,7 @@
             '<span class="sgi-offline-banner-text small"></span>' +
             '</span>' +
             '<div class="sgi-offline-banner-actions d-flex align-items-center justify-content-center gap-2 flex-wrap">' +
+            '<button type="button" class="sgi-offline-banner-reconnect btn btn-sm btn-outline-light rounded-pill fw-semibold">Reconectar ao servidor</button>' +
             '<button type="button" class="sgi-offline-banner-btn btn btn-sm btn-outline-light rounded-pill fw-semibold d-none sgi-hidden">Sincronizar agora</button>' +
             '<button type="button" class="sgi-offline-banner-details-toggle btn btn-sm btn-outline-light rounded-pill fw-semibold" aria-controls="sgi-offline-banner-details" aria-expanded="false">Ver pendências</button>' +
             '<div id="sgi-offline-banner-details" class="sgi-offline-banner-details d-flex align-items-center justify-content-center gap-2 flex-wrap">' +
@@ -1622,6 +1785,16 @@
         }
 
         var btn = b.querySelector('.sgi-offline-banner-btn');
+        var reconnectBtn = b.querySelector('.sgi-offline-banner-reconnect');
+        if (reconnectBtn) {
+            reconnectBtn.addEventListener('click', function () {
+                if (reconnectBtn.disabled) return;
+                reconnectBtn.disabled = true;
+                window.SGIOffline.reconnect().then(function (ok) {
+                    notificarUsuario(ok ? 'Conexão com o servidor restabelecida.' : 'Não foi possível reconectar ao servidor.');
+                }).finally(function () { reconnectBtn.disabled = false; });
+            });
+        }
         var detailsToggle = b.querySelector('.sgi-offline-banner-details-toggle');
         if (detailsToggle) {
             detailsToggle.addEventListener('click', function () {
@@ -1638,7 +1811,10 @@
                     return;
                 }
                 btn.disabled = true;
-                window.SGIOffline.syncNow().then(function () {
+                var envio = window.SGIChaveamento && typeof window.SGIChaveamento.sincronizar === 'function'
+                    ? window.SGIChaveamento.sincronizar()
+                    : window.SGIOffline.syncNow();
+                envio.then(function () {
                     btn.disabled = false;
                 }).catch(function () {
                     btn.disabled = false;
@@ -1662,15 +1838,15 @@
         var importFile = b.querySelector('.sgi-offline-banner-file');
         if (importBtn && importFile) {
             importBtn.addEventListener('click', function () { importFile.click(); });
+            document.addEventListener('click', function (event) {
+                if (event.target.closest('#sgi-importar-pendencias')) importFile.click();
+                if (event.target.closest('#sgi-exportar-pendencias')) downloadPending().catch(function (error) { notificarUsuario(error.message); });
+            });
             importFile.addEventListener('change', function () {
                 var file = importFile.files && importFile.files[0];
                 if (!file) return;
                 importBtn.disabled = true;
-                window.SGIOffline.importPending(file).then(function (result) {
-                    notificarUsuario(result.imported
-                        ? result.imported + ' pendência(s) importada(s).'
-                        : 'Nenhuma pendência nova foi importada.');
-                }).catch(function (err) {
+                mostrarImportacao(file).catch(function (err) {
                     notificarUsuario((err && err.message) || 'Não foi possível importar as pendências.');
                 }).then(function () {
                     importBtn.disabled = false;
@@ -1678,6 +1854,45 @@
                 });
             });
         }
+    }
+
+    function mostrarImportacao(file) {
+        if (!window.bootstrap || !window.bootstrap.Modal) return Promise.reject(new Error('Componentes de importação indisponíveis. Reabra o painel conectado.'));
+        var container = document.createElement('div');
+        container.className = 'modal fade';
+        container.tabIndex = -1;
+        container.setAttribute('aria-labelledby', 'sgi-recovery-title');
+        container.innerHTML = '<div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">' +
+            '<div class="modal-header"><h2 class="modal-title fs-5" id="sgi-recovery-title">Importar pendências de sincronização</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>' +
+            '<div class="modal-body"><p role="status" aria-live="polite"></p><pre class="text-wrap"></pre></div>' +
+            '<div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Fechar</button><button type="button" class="btn btn-primary" disabled>Confirmar importação e sincronizar</button></div></div></div>';
+        document.body.appendChild(container);
+        var modal = new window.bootstrap.Modal(container);
+        var status = container.querySelector('[role="status"]');
+        var details = container.querySelector('pre');
+        var confirm = container.querySelector('.btn-primary');
+        var busy = false;
+        container.addEventListener('hide.bs.modal', function (event) { if (busy) event.preventDefault(); });
+        container.addEventListener('hidden.bs.modal', function () { modal.dispose(); container.remove(); });
+        modal.show();
+        status.textContent = 'Validando arquivo, dependências e categorias no servidor…';
+        return previewPending(file).then(function (report) {
+            status.textContent = report.found + ' operações encontradas, ' + report.confirmed + ' já confirmadas.';
+            details.textContent = report.categories.length ? 'Categorias verificadas: ' + report.categories.join(', ') + '.' : 'O arquivo não tem operações para aplicar.';
+            confirm.disabled = report.found === 0;
+            confirm.addEventListener('click', function () {
+                if (busy) return;
+                busy = true;
+                confirm.disabled = true;
+                status.textContent = 'Verificando novamente e aplicando o lote…';
+                importarPendencias(file).then(function (result) {
+                    status.textContent = result.applied + ' operações aplicadas, ' + result.confirmed + ' já confirmadas.';
+                    details.textContent = 'Atualize a página para consultar os dados do servidor.';
+                }).catch(function (error) {
+                    status.textContent = error.message;
+                }).finally(function () { busy = false; });
+            });
+        }).catch(function (error) { status.textContent = error.message; });
     }
 
     function ensureBanner() {
@@ -1706,6 +1921,7 @@
         var tag = b.querySelector('.sgi-offline-banner-tag');
         var text = b.querySelector('.sgi-offline-banner-text');
         var btn = b.querySelector('.sgi-offline-banner-btn');
+        var reconnectBtn = b.querySelector('.sgi-offline-banner-reconnect');
         var exportBtn = b.querySelector('.sgi-offline-banner-export');
         var detailsToggle = b.querySelector('.sgi-offline-banner-details-toggle');
 
@@ -1780,10 +1996,17 @@
             definirTexto(btn, enviando
                 ? 'Enviando…'
                 : (sessaoExpirada ? 'Atualizar acesso' : (revisao ? 'Tentar novamente' : 'Sincronizar agora')));
-            btn.disabled = enviando;
-            var syncDisponivel = state.pending > 0;
+            btn.disabled = enviando || (!sessaoExpirada && (offline || servidorOffline));
+            var syncDisponivel = state.pending > 0 && (sessaoExpirada || (!offline && !servidorOffline));
             btn.classList.toggle('d-none', !syncDisponivel);
             btn.classList.toggle('sgi-hidden', !syncDisponivel);
+        }
+        if (reconnectBtn) {
+            var reconexaoDisponivel = offline || servidorOffline;
+            reconnectBtn.classList.toggle('btn-outline-dark', tomEscuro);
+            reconnectBtn.classList.toggle('btn-outline-light', !tomEscuro);
+            reconnectBtn.classList.toggle('d-none', !reconexaoDisponivel);
+            reconnectBtn.classList.toggle('sgi-hidden', !reconexaoDisponivel);
         }
         if (exportBtn) {
             var exportDisponivel = state.pending > 0;
@@ -1816,27 +2039,15 @@
 
     /* ------------------------- Eventos ------------------------- */
     window.addEventListener('online', function () {
-        state.online = true;
+        // O evento do navegador indica apenas rede física; a sessão SGI só
+        // volta a usar o servidor depois do clique em Reconectar.
         notify();
-        verificarAcesso(true).then(function (ok) {
-            if (ok) syncQueue();
-        });
     });
     window.addEventListener('offline', function () {
         state.online = false;
         state.server = 'indisponivel';
         state.serverError = 'O dispositivo está sem conexão com a rede local.';
         notify();
-    });
-    window.addEventListener('focus', function () {
-        if (navigator.onLine) verificarAcesso(true).then(function (ok) {
-            if (ok && state.pending > 0) syncQueue();
-        });
-    });
-    document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible' && navigator.onLine) verificarAcesso(true).then(function (ok) {
-            if (ok && state.pending > 0) syncQueue();
-        });
     });
 
     /* ------------------------- API publica ------------------------- */
@@ -1850,6 +2061,18 @@
                 var i = listeners.indexOf(cb);
                 if (i > -1) listeners.splice(i, 1);
             };
+        },
+        reconnect: function () {
+            if (navigator.onLine === false) return Promise.resolve(false);
+            return verificarAcesso(true).then(function (ok) {
+                state.online = ok;
+                if (ok) {
+                    state.softOffline = false;
+                    state.softOfflineUntil = 0;
+                }
+                notify();
+                return ok;
+            });
         },
         // A ação explícita do usuário pode tentar novamente uma entrada que
         // ficou em revisão; o envio automático nunca a descarta silenciosamente.
@@ -1866,8 +2089,7 @@
                 };
             });
         },
-        // O cliente pode solicitar o envio automático depois de persistir uma
-        // mutação, sem ignorar entradas que exigem revisão humana.
+        // Envio explícito, também usado após uma ação de placar já online.
         sync: function () { return syncQueue(false); },
         queueMutation: queueMutation,
         updatePending: function (item) {
@@ -1883,6 +2105,7 @@
         checkSession: function (force) { return verificarSessao(force !== false); },
         checkAccess: function (force) { return verificarAcesso(force !== false); },
         getTabId: function () { return TAB_ID; },
+        previewPending: previewPending,
         exportPending: exportPending,
         downloadPending: downloadPending,
         importPending: importarPendencias
@@ -1898,11 +2121,6 @@
         return refreshPending();
     }).then(function () {
         notify();
-        if (state.online && state.pending > 0) {
-            verificarAcesso(true).then(function (ok) {
-                if (ok) syncQueue();
-            });
-        }
     }).catch(function (e) {
         if (window.console) console.warn('SGI Offline: IndexedDB indisponivel.', e);
     });
