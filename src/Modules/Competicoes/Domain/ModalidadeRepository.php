@@ -17,6 +17,9 @@ interface ModalidadeRepository
      */
     public function create(array $data): int;
 
+    /** @param array<string, mixed> $data @return list<int> */
+    public function createInAllCategories(array $data): array;
+
     /**
      * @param array<string, mixed> $data
      */

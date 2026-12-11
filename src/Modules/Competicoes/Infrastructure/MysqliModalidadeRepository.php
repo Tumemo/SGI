@@ -165,6 +165,35 @@ final class MysqliModalidadeRepository implements ModalidadeRepository
         }
     }
 
+    public function createInAllCategories(array $data): array
+    {
+        Transaction::begin($this->connection);
+        try {
+            $editionId = (int) $data['interclasses_id_interclasse'];
+            $this->lockEditions([$editionId]);
+            $statement = $this->connection->prepare("SELECT id_categoria FROM categorias WHERE interclasses_id_interclasse = ? AND status_categoria = '1' ORDER BY id_categoria FOR UPDATE");
+            if ($statement === false) {
+                throw new RuntimeException('Não foi possível consultar as categorias.');
+            }
+            $statement->bind_param('i', $editionId);
+            $statement->execute();
+            $categoryIds = array_map('intval', array_column($statement->get_result()->fetch_all(MYSQLI_NUM), 0));
+            $statement->close();
+            if ($categoryIds === []) {
+                throw new InvalidArgumentException('A edição não possui categorias ativas.');
+            }
+            $ids = [];
+            foreach ($categoryIds as $categoryId) {
+                $ids[] = $this->create([...$data, 'categorias_id_categoria' => $categoryId]);
+            }
+            Transaction::commit($this->connection);
+            return $ids;
+        } catch (\Throwable $exception) {
+            Transaction::rollback($this->connection);
+            throw $exception;
+        }
+    }
+
     public function update(int $id, array $data): bool
     {
         if (array_key_exists('categorias_id_categoria', $data) || array_key_exists('interclasses_id_interclasse', $data)) {

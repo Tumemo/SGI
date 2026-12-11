@@ -60,6 +60,40 @@ final class DefaultModalitiesPlanningTest
             foreach (array_keys($expected) as $name) {
                 Assertions::assert("{$name} é configurada em duas categorias distintas", count(array_unique($categoriesByName[$name] ?? [])) === 2);
             }
+        $bulkName = 'Todos-' . bin2hex(random_bytes(5));
+        try {
+            $bulkPayload = [
+                'nome_modalidade' => $bulkName,
+                'genero_modalidade' => 'MISTO',
+                'tipos_modalidades_id_tipo_modalidade' => (int) ($modalities[0]['id_tipo_modalidade'] ?? 0),
+                'interclasses_id_interclasse' => $editionId,
+                'categorias_id_categoria' => 'todos',
+                'planejamento_obrigatorio' => 1,
+                'equipes_planejadas' => 2,
+                'min_inscritos_equipe' => 1,
+                'max_inscritos_equipe' => 4,
+            ];
+            $invalidBulk = $bulkPayload;
+            unset($invalidBulk['equipes_planejadas']);
+            Assertions::assertStatus('Todos exige planejamento', $admin->postJson('api/v1/modalidades', $invalidBulk), 400);
+            $invalidSingle = [...$invalidBulk, 'categorias_id_categoria' => (int) $modalities[0]['categorias_id_categoria']];
+            Assertions::assertStatus('Criação individual pela página exige planejamento', $admin->postJson('api/v1/modalidades', $invalidSingle), 400);
+            $bulk = $admin->postJson('api/v1/modalidades', $bulkPayload);
+            Assertions::assertStatus('Todos cria modalidades', $bulk, 201);
+            Assertions::assert('Todos retorna duas modalidades', ($bulk['json']['total'] ?? null) === 2 && count($bulk['json']['ids'] ?? []) === 2);
+            $statement = $connection->prepare('SELECT m.categorias_id_categoria, m.max_equipes, m.max_inscrito_modalidade, mp.equipes_planejadas FROM modalidades m INNER JOIN modalidade_planejamentos mp ON mp.id_modalidade = m.id_modalidade WHERE m.nome_modalidade = ? ORDER BY m.categorias_id_categoria');
+            $statement->bind_param('s', $bulkName);
+            $statement->execute();
+            $created = $statement->get_result()->fetch_all(MYSQLI_ASSOC);
+            Assertions::assert('Todos persiste planejamento coerente nas duas categorias', count($created) === 2 && (int) $created[0]['categorias_id_categoria'] !== (int) $created[1]['categorias_id_categoria'] && (int) $created[0]['max_equipes'] === 2 && (int) $created[1]['max_inscrito_modalidade'] === 4 && (int) $created[1]['equipes_planejadas'] === 2);
+            $statement->close();
+        } finally {
+            $cleanup = $connection->prepare('DELETE FROM modalidades WHERE nome_modalidade = ?');
+            $cleanup->bind_param('s', $bulkName);
+            $cleanup->execute();
+            $cleanup->close();
+        }
+
             $initial = $admin->get("api/v1/equipes?id_interclasse={$editionId}")['json'] ?? [];
             Assertions::assert('Criação preserva as 35 equipes padrão', count($initial) === 35);
             $prepared = $admin->postJson('api/v1/cronograma', ['acao' => 'preparar_equipes', 'id_interclasse' => $editionId]);

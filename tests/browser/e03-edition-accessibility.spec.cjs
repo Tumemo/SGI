@@ -127,8 +127,9 @@ test.describe('E03 — nomes acessíveis em pontuação, agenda e modalidades', 
         for (const [id, nome] of [
             ['inputNomeModalidade', 'Nome da Modalidade:'],
             ['inputGeneroModalidade', 'Gênero:'],
-            ['inputMaxInscritos', 'Máx. de Inscritos (Opcional):'],
-            ['inputMaxEquipes', 'Máx. de Equipes por Turma (Opcional):'],
+            ['inputEquipesPlanejadas', 'Equipes/entradas por turma'],
+            ['inputMinInscritosEquipe', 'Mínimo por equipe'],
+            ['inputMaxInscritosEquipe', 'Máximo por equipe'],
             ['inputTipoModalidade', 'Tipo de Modalidade:'],
             ['inputCategoriaModalidade', 'Categoria:'],
         ]) {

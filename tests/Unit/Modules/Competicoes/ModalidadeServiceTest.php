@@ -13,6 +13,27 @@ use PHPUnit\Framework\TestCase;
 
 final class ModalidadeServiceTest extends TestCase
 {
+    public function testCreatesInEveryCategoryWithConsistentPlanning(): void
+    {
+        $repository = new InMemoryModalidadeRepository();
+        $ids = (new ModalidadeService($repository))->criarEmTodasCategorias([
+            ...self::validPayload(),
+            'equipes_planejadas' => 2,
+            'min_inscritos_equipe' => 1,
+            'max_inscritos_equipe' => 5,
+        ]);
+        self::assertSame([1, 2], $ids);
+        self::assertSame([2, 3], array_column($repository->rows, 'categorias_id_categoria'));
+        self::assertSame(2, $repository->rows[1]['max_equipes']);
+        self::assertSame(5, $repository->rows[2]['max_inscrito_modalidade']);
+    }
+
+    public function testBulkCreateRequiresValidPlanning(): void
+    {
+        $repository = new InMemoryModalidadeRepository();
+        $this->expectException(InvalidArgumentException::class);
+        (new ModalidadeService($repository))->criarEmTodasCategorias(self::validPayload());
+    }
     public function testNormalizesCommonGenderAliasesAndLimits(): void
     {
         $repository = new InMemoryModalidadeRepository();
@@ -276,6 +297,14 @@ final class InMemoryModalidadeRepository implements ModalidadeRepository
         $id = count($this->rows) + 1;
         $this->rows[$id] = $data;
         return $id;
+    }
+
+    public function createInAllCategories(array $data): array
+    {
+        return [
+            $this->create([...$data, 'categorias_id_categoria' => 2]),
+            $this->create([...$data, 'categorias_id_categoria' => 3]),
+        ];
     }
 
     public function update(int $id, array $data): bool

@@ -58,6 +58,36 @@ final class ModalidadeService
         ]);
     }
 
+    /** @param array<string, mixed> $data @return list<int> */
+    public function criarEmTodasCategorias(array $data): array
+    {
+        $editionId = (int) ($data['interclasses_id_interclasse'] ?? 0);
+        if ($editionId <= 0) {
+            throw new InvalidArgumentException('A edição é obrigatória.');
+        }
+        $planning = CronogramaRules::modalidade($data);
+        $normalized = [
+            'nome_modalidade' => trim((string) ($data['nome_modalidade'] ?? '')),
+            'genero_modalidade' => $this->normalizarGenero((string) ($data['genero_modalidade'] ?? '')),
+            'tipos_modalidades_id_tipo_modalidade' => (int) ($data['tipos_modalidades_id_tipo_modalidade'] ?? 0),
+            'interclasses_id_interclasse' => $editionId,
+            'max_inscrito_modalidade' => $planning['max'],
+            'max_equipes' => $planning['quantidade'],
+            'equipes_planejadas' => $planning['quantidade'],
+            'min_inscritos_equipe' => $planning['min'],
+            'max_inscritos_equipe' => $planning['max'],
+            'formato_participacao' => $planning['formato'],
+            'duracao_prevista_min' => $planning['duracao'],
+            'descanso_min' => $planning['descanso'],
+            'status_modalidade' => '1',
+            'contabiliza_artilharia' => self::normalizarArtilharia($data['contabiliza_artilharia'] ?? 1),
+        ];
+        if ($normalized['nome_modalidade'] === '' || $normalized['tipos_modalidades_id_tipo_modalidade'] <= 0) {
+            throw new InvalidArgumentException('Dados incompletos.');
+        }
+        return $this->modalidades->createInAllCategories($normalized);
+    }
+
     /**
      * @param array<string, mixed> $data
      */

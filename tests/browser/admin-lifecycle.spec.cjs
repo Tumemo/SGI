@@ -214,8 +214,9 @@ test.describe.serial('Gestão Administrativa Completa (Admin Lifecycle)', () => 
 
         await page.locator('#inputNomeModalidade').fill(nomeModalidade);
         await page.locator('#inputGeneroModalidade').selectOption('MISTO');
-        await page.locator('#inputMaxInscritos').fill('15');
-        await page.locator('#inputMaxEquipes').fill('2');
+        await page.locator('#inputEquipesPlanejadas').fill('2');
+        await page.locator('#inputMinInscritosEquipe').fill('1');
+        await page.locator('#inputMaxInscritosEquipe').fill('15');
 
         // Aguardar o carregamento das opções dos selects
         await expect.poll(async () => {
@@ -225,7 +226,7 @@ test.describe.serial('Gestão Administrativa Completa (Admin Lifecycle)', () => 
         }, { timeout: 15_000 }).toBe(true);
 
         await page.locator('#inputTipoModalidade').selectOption({ index: 1 });
-        await page.locator('#inputCategoriaModalidade').selectOption({ index: 1 });
+        await page.locator('#inputCategoriaModalidade').selectOption({ index: 2 });
 
         await page.locator('#btnSalvarModalidade').click();
         await expect(modalMod).toBeHidden({ timeout: 15_000 });
